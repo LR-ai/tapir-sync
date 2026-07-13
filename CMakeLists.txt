@@ -1,0 +1,44 @@
+cmake_minimum_required(VERSION 3.15)
+
+project(tapir_sync VERSION 1.0.0 LANGUAGES CXX)
+
+# ---------------------------------------------------------------------------
+# The library target. Small STATIC lib (platform-specific shared-memory code
+# lives in a .cpp). Dependency-free: standard library + OS APIs only.
+# Consumers pull this in via FetchContent and link `tapir_sync`.
+# ---------------------------------------------------------------------------
+add_library(tapir_sync STATIC
+    TapirSync/TapirSyncBus.cpp)
+
+target_include_directories(tapir_sync PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>)
+
+target_compile_features(tapir_sync PUBLIC cxx_std_17)
+
+set_target_properties(tapir_sync PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+# POSIX shared memory + threads.
+if(UNIX)
+    find_package(Threads REQUIRED)
+    target_link_libraries(tapir_sync PUBLIC Threads::Threads)
+    if(NOT APPLE)
+        # librt provides shm_open on Linux.
+        target_link_libraries(tapir_sync PUBLIC rt)
+    endif()
+endif()
+
+# Namespaced alias so consumers can also link tapirsync::tapir_sync.
+add_library(tapirsync::tapir_sync ALIAS tapir_sync)
+
+# ---------------------------------------------------------------------------
+# Self-test / demo — built ONLY when this repo is the top-level project, so it
+# does not build when pulled in via FetchContent / add_subdirectory.
+# ---------------------------------------------------------------------------
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    enable_testing()
+
+    add_executable(tapir_sync_selftest test/main.cpp)
+    target_link_libraries(tapir_sync_selftest PRIVATE tapir_sync)
+
+    add_test(NAME tapir_sync_selftest COMMAND tapir_sync_selftest)
+endif()
