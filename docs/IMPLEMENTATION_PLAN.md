@@ -25,6 +25,13 @@ zero latency.
   changes crossfade between old/new banks over 20 ms. Tests: aggressive random
   automation stays finite with no large discontinuity; slope switch converges to
   the direct-set response; resonant impulse decays to silence (no denormals).
+- Phase 5 complete: Dynamic High-Mid downward cut. Per-channel band-pass detector
+  (tracks high-mid freq/Q), stereo-linked envelope (max), RMS/Peak, attack/release
+  one-poles, soft-knee limiter gain computer clamped to `dynamicRange`; effective
+  bell gain = static + reduction (<=0), redesigned per control block. Reduction
+  published via `std::atomic<float>` for the UI (`getDynamicReductionDb`). Tests:
+  loud in-band hits ~max range, quiet below threshold ~inert, out-of-band barely
+  triggers, disabled == static bell exactly, threshold & attack monotonicity.
 - Repo previously held only `tapir_sync` (a small C++17 shared-memory library),
   unrelated to this product. User confirmed "this is new; I don't care what's in
   this repo" — so Cuantic EQ is added as a new, self-contained project. The

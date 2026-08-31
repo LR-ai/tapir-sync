@@ -5,6 +5,7 @@
 // Tests are added phase by phase.
 
 #include "../CuanticEngine.h"
+#include "../CuanticResponse.h"
 #include "test_utils.h"
 
 #include <cmath>
@@ -526,6 +527,27 @@ void runPhase5(double fs)
     }
 }
 
+// ---------------------------------------------------------------------------
+// Phase 6/7 support — analytic UI response curve matches the measured DSP.
+// ---------------------------------------------------------------------------
+void runResponseCurve(double fs)
+{
+    std::printf("[Response] fs=%.0f\n", fs);
+    CuanticParams p;
+    p.lowShelfFreqHz = 100.0f; p.lowShelfGainDb = 6.0f;
+    p.midFreqHz = 1000.0f; p.midGainDb = -4.0f; p.midQ = 1.5f;
+    p.highShelfFreqHz = 10000.0f; p.highShelfGainDb = 3.0f;
+    p.hpfFreqHz = 40.0f; p.hpfSlope = FilterSlope::Slope24;
+
+    for (double f : { 100.0, 1000.0, 10000.0 })
+    {
+        const double analytic = totalMagnitudeDb(p, f, fs);
+        const double measured = gainAt(p, f, fs);
+        check(std::fabs(analytic - measured) < 0.3,
+              "curve matches DSP at " + std::to_string((int) f) + " Hz");
+    }
+}
+
 } // namespace
 
 int main()
@@ -539,6 +561,7 @@ int main()
         runPhase3(fs);
         runPhase4(fs);
         runPhase5(fs);
+        runResponseCurve(fs);
     }
 
     const int f = failureCount();
