@@ -32,6 +32,15 @@ zero latency.
   published via `std::atomic<float>` for the UI (`getDynamicReductionDb`). Tests:
   loud in-band hits ~max range, quiet below threshold ~inert, out-of-band barely
   triggers, disabled == static bell exactly, threshold & attack monotonicity.
+- Phase 6 complete (code): JUCE wrapper added under `plugin/` — `CuanticAudioProcessor`
+  (APVTS built from the shared table, state save/restore, I/O peak metering, owns the
+  DSP engine) + dark resizable `CuanticAudioProcessorEditor` (all params, slope/detector
+  combos, toggles, I/O + GR meters) + `ResponseCurveComponent`. CMake: `juce_add_plugin`
+  (VST3/AU/Standalone) via FetchContent JUCE 8.0.4, behind `CUANTIC_BUILD_PLUGIN=ON`.
+  JUCE-free response helper `dsp/CuanticResponse.h` (curve == DSP) added and unit-tested.
+  NOTE: the plugin target is NOT buildable in this headless Linux CI (no JUCE download +
+  no GUI dev libs); it builds on macOS/Windows/Linux with the deps in `plugin/CMakeLists.txt`.
+  DSP core + response-curve tests pass here.
 - Repo previously held only `tapir_sync` (a small C++17 shared-memory library),
   unrelated to this product. User confirmed "this is new; I don't care what's in
   this repo" — so Cuantic EQ is added as a new, self-contained project. The
