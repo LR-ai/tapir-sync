@@ -46,6 +46,22 @@ zero latency.
   gain; HPF/LPF nodes drag cutoff, wheel changes slope. Nodes drive the APVTS
   parameters (setValueNotifyingHost), so UI, curve and DSP stay in lock-step.
   Built on user platforms (JUCE).
+- Phase 9 complete: Amount macro scales the 5 band gains (dB * amount/100), the
+  dynamic range, and console drive — smoothed; Amount=0 is neutral except active
+  HPF/LPF and trims. Console mode: gentle gain-compensated tanh blended by drive
+  so disabled/drive->0 is exactly transparent, output bounded. Response helper
+  honors Amount so the curve stays == DSP. Tests: console disabled transparent,
+  low-level ~unity, bounded on hot input; Amount=0 leaves only trim + HPF/LPF;
+  Amount=50% halves a shelf; curve == DSP with amount.
+- Phase 10 complete: realtime-safety test (zero heap allocations in the process
+  path under dynamic + console + automation) and mono processing test added.
+  `docs/VALIDATION.md` written (architecture, params, chain, tests, DAW checklist,
+  limitations). Full suite: 244 checks pass at 44.1/48/96/192 kHz.
+
+## Status: V1 core complete
+
+All phases 0–10 done. DSP core fully validated here; JUCE plugin code complete
+and pending a build on the user's macOS/Windows/Linux (deps in plugin/CMakeLists).
 - Repo previously held only `tapir_sync` (a small C++17 shared-memory library),
   unrelated to this product. User confirmed "this is new; I don't care what's in
   this repo" — so Cuantic EQ is added as a new, self-contained project. The

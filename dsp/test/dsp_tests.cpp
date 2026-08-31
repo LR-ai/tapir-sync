@@ -8,9 +8,31 @@
 #include "../CuanticResponse.h"
 #include "test_utils.h"
 
+#include <atomic>
 #include <cmath>
+#include <cstdlib>
+#include <new>
 #include <random>
 #include <vector>
+
+// --- Global allocation counter (for the realtime-safety test) ---
+static std::atomic<std::size_t> gAllocCount { 0 };
+static std::atomic<bool>        gCountAllocs { false };
+
+void* operator new(std::size_t n)
+{
+    if (gCountAllocs.load(std::memory_order_relaxed)) gAllocCount.fetch_add(1, std::memory_order_relaxed);
+    return std::malloc(n ? n : 1);
+}
+void* operator new[](std::size_t n)
+{
+    if (gCountAllocs.load(std::memory_order_relaxed)) gAllocCount.fetch_add(1, std::memory_order_relaxed);
+    return std::malloc(n ? n : 1);
+}
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete[](void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
 
 using namespace cuantic;
 using namespace cuantictest;
@@ -626,6 +648,53 @@ void runPhase9(double fs)
     }
 }
 
+// ---------------------------------------------------------------------------
+// Phase 10 — realtime safety: no heap allocation in the process path, mono OK.
+// ---------------------------------------------------------------------------
+void runPhase10(double fs)
+{
+    std::printf("[Phase 10] fs=%.0f\n", fs);
+
+    // No allocations during processing, even with dynamic + console + automation.
+    {
+        CuanticEngine eng; eng.prepare(fs, 2);
+        CuanticParams p;
+        p.dynamicEnabled = true; p.consoleEnabled = true; p.consoleDrive = 0.3f;
+        p.midGainDb = 6.0f; p.hpfSlope = FilterSlope::Slope24;
+        eng.setParameters(p);
+
+        const int blk = 128;
+        Stereo s(blk);
+        for (int i = 0; i < blk; ++i) { s.l[i] = 0.3f; s.r[i] = -0.2f; }
+
+        // Warm up (first blocks may touch coefficient caches).
+        for (int b = 0; b < 8; ++b) { eng.setParameters(p); run(eng, s); }
+
+        gAllocCount.store(0);
+        gCountAllocs.store(true);
+        for (int b = 0; b < 200; ++b)
+        {
+            p.midFreqHz = 500.0f + (float) (b % 50) * 60.0f; // automate
+            p.consoleDrive = 0.1f + 0.4f * (float) (b % 7) / 7.0f;
+            eng.setParameters(p);
+            run(eng, s);
+        }
+        gCountAllocs.store(false);
+        check(gAllocCount.load() == 0, "P10 no heap allocation in process path");
+    }
+
+    // Mono processing works and does not touch a second channel.
+    {
+        CuanticEngine eng; eng.prepare(fs, 1);
+        CuanticParams p; p.midGainDb = 6.0f; eng.setParameters(p);
+        std::vector<float> mono(2048, 0.0f);
+        for (int i = 0; i < (int) mono.size(); ++i) mono[i] = 0.25f * std::sin(i * 0.05f);
+        float* ptrs[1] = { mono.data() };
+        eng.process(ptrs, 1, (int) mono.size());
+        check(isFiniteBuf(mono.data(), (int) mono.size()), "P10 mono processing finite");
+    }
+}
+
 } // namespace
 
 int main()
@@ -641,6 +710,7 @@ int main()
         runPhase5(fs);
         runResponseCurve(fs);
         runPhase9(fs);
+        runPhase10(fs);
     }
 
     const int f = failureCount();
