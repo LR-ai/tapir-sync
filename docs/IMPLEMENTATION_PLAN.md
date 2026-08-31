@@ -7,6 +7,11 @@ zero latency.
 ## Current status
 
 - Phase 0 complete: repo audited, baseline builds, plan written.
+- Phase 1 complete: shared param table (`dsp/CuanticParameters.h`), RT-safe
+  smoother, `CuanticEngine` with Input/Output trim + smooth level-safe Global
+  Bypass; identity chain (transparent). `cuantic_dsp` lib + `cuantic_dsp_tests`
+  wired into CMake/ctest; plugin target stubbed behind `CUANTIC_BUILD_PLUGIN`
+  (OFF). All tests pass at 44.1/48/96/192 kHz.
 - Repo previously held only `tapir_sync` (a small C++17 shared-memory library),
   unrelated to this product. User confirmed "this is new; I don't care what's in
   this repo" — so Cuantic EQ is added as a new, self-contained project. The

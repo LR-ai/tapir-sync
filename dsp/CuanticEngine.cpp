@@ -31,6 +31,11 @@ void CuanticEngine::prepare(double sampleRate, int numChannels) noexcept
     inputTrimGain_.setCurrentAndTarget(dbToGain(params_.inputTrimDb));
     outputTrimGain_.setCurrentAndTarget(dbToGain(params_.outputTrimDb));
     bypassMix_.setCurrentAndTarget(params_.globalBypass ? 0.0f : 1.0f);
+
+    for (auto& b : midBell_) b.reset();
+    // Force a coefficient (re)compute on the next setParameters/first block.
+    cachedMidFreq_ = cachedMidGain_ = cachedMidQ_ = -1.0f;
+    updateCoefficients();
 }
 
 void CuanticEngine::reset() noexcept
@@ -38,6 +43,23 @@ void CuanticEngine::reset() noexcept
     inputTrimGain_.setCurrentAndTarget(dbToGain(params_.inputTrimDb));
     outputTrimGain_.setCurrentAndTarget(dbToGain(params_.outputTrimDb));
     bypassMix_.setCurrentAndTarget(params_.globalBypass ? 0.0f : 1.0f);
+    for (auto& b : midBell_) b.reset();
+}
+
+void CuanticEngine::updateCoefficients() noexcept
+{
+    // Mid bell — recompute only when its frequency/gain/Q changed.
+    if (params_.midFreqHz != cachedMidFreq_ ||
+        params_.midGainDb != cachedMidGain_ ||
+        params_.midQ      != cachedMidQ_)
+    {
+        const BiquadCoeffs c = coeff::bell(params_.midFreqHz, params_.midQ,
+                                           params_.midGainDb, sampleRate_);
+        for (auto& b : midBell_) b.setCoeffs(c);
+        cachedMidFreq_ = params_.midFreqHz;
+        cachedMidGain_ = params_.midGainDb;
+        cachedMidQ_    = params_.midQ;
+    }
 }
 
 void CuanticEngine::setParameters(const CuanticParams& p) noexcept
@@ -46,6 +68,7 @@ void CuanticEngine::setParameters(const CuanticParams& p) noexcept
     inputTrimGain_.setTarget(dbToGain(p.inputTrimDb));
     outputTrimGain_.setTarget(dbToGain(p.outputTrimDb));
     bypassMix_.setTarget(p.globalBypass ? 0.0f : 1.0f);
+    updateCoefficients();
 }
 
 void CuanticEngine::process(float* const* channels, int numChannels, int numSamples) noexcept
@@ -65,9 +88,10 @@ void CuanticEngine::process(float* const* channels, int numChannels, int numSamp
         {
             const float dry = channels[ch][n];
 
-            // --- EQ signal chain (Phase 1: identity between the trims) ---
+            // --- EQ signal chain (per-channel independent state) ---
             float wet = dry * inG;
-            // (chain inserted here in later phases)
+            wet = midBell_[ch].processSample(wet);
+            // (further bands inserted here in later phases)
             wet *= outG;
 
             // Smooth, level-safe bypass: crossfade wet <-> dry.

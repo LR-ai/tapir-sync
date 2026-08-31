@@ -12,6 +12,7 @@
 
 #include "CuanticParameters.h"
 #include "SmoothedValue.h"
+#include "Biquad.h"
 
 namespace cuantic {
 
@@ -37,6 +38,10 @@ public:
 private:
     static float dbToGain(float db) noexcept;
 
+    // Recompute filter coefficients from params_ when the relevant values have
+    // changed since the last update. Bounded math, no allocation — RT-safe.
+    void updateCoefficients() noexcept;
+
     double sampleRate_ = 44100.0;
     int    numChannels_ = 0;
     bool   prepared_ = false;
@@ -46,6 +51,12 @@ private:
     SmoothedValue inputTrimGain_;
     SmoothedValue outputTrimGain_;
     SmoothedValue bypassMix_;   // 1 = active (wet), 0 = bypassed (dry)
+
+    // --- Static EQ bands (one Biquad per channel per band) ---
+    Biquad midBell_[kMaxChannels];
+
+    // Cached params used to detect when coefficients must be recomputed.
+    float cachedMidFreq_ = -1.0f, cachedMidGain_ = -1.0f, cachedMidQ_ = -1.0f;
 };
 
 } // namespace cuantic

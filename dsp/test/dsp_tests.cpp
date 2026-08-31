@@ -146,6 +146,92 @@ void runPhase1(double fs)
     }
 }
 
+// Measure the steady-state gain (dB) an engine applies to a pure sine at
+// frequency f. Feeds a long sine, discards the transient, compares output RMS
+// to input RMS over the settled tail.
+double measureGainDb(CuanticEngine& eng, double f, double fs, int n = 32768)
+{
+    Stereo s(n);
+    for (int i = 0; i < n; ++i)
+    {
+        const float v = (float) std::sin(2.0 * kPi * f * i / fs);
+        s.l[i] = v; s.r[i] = v;
+    }
+    std::vector<float> inCopy = s.l;
+    run(eng, s);
+
+    // Use the second half as the settled region (skip smoothing transient).
+    const int off = n / 2;
+    const double ri = rms(inCopy.data() + off, n - off);
+    const double ro = rms(s.l.data() + off, n - off);
+    return 20.0 * std::log10(ro / (ri > 0.0 ? ri : 1e-12));
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2 — single RBJ bell band (stereo), transparency / reciprocity / freq.
+// ---------------------------------------------------------------------------
+void runPhase2(double fs)
+{
+    std::printf("[Phase 2] fs=%.0f\n", fs);
+
+    // Bell at 0 dB is transparent.
+    {
+        CuanticEngine eng; eng.prepare(fs, 2);
+        CuanticParams p; p.midFreqHz = 1000.0f; p.midGainDb = 0.0f; p.midQ = 1.0f;
+        eng.setParameters(p);
+        Stereo in(4096); fillNoise(in);
+        Stereo out(4096); out.l = in.l; out.r = in.r;
+        run(eng, out);
+        check(maxAbsDiff(in.l.data(), out.l.data(), in.size()) < 1e-5,
+              "P2 bell 0 dB transparent");
+    }
+
+    // Frequency response: +6 dB bell at 1 kHz reads ~+6 dB at center, ~0 far off.
+    {
+        CuanticEngine eng; eng.prepare(fs, 2);
+        CuanticParams p; p.midFreqHz = 1000.0f; p.midGainDb = 6.0f; p.midQ = 2.0f;
+        eng.setParameters(p);
+        const double atCenter = measureGainDb(eng, 1000.0, fs);
+        check(std::fabs(atCenter - 6.0) < 0.25, "P2 bell +6 dB at center");
+
+        CuanticEngine eng2; eng2.prepare(fs, 2); eng2.setParameters(p);
+        const double farOff = measureGainDb(eng2, 60.0, fs);
+        check(std::fabs(farOff) < 0.6, "P2 bell ~flat far below center");
+    }
+
+    // Reciprocity: +6 dB then -6 dB (same f/Q) ≈ unity.
+    {
+        CuanticParams up; up.midFreqHz = 1000.0f; up.midGainDb = 6.0f; up.midQ = 1.5f;
+        CuanticParams dn = up; dn.midGainDb = -6.0f;
+        CuanticEngine e1; e1.prepare(fs, 2); e1.setParameters(up);
+        CuanticEngine e2; e2.prepare(fs, 2); e2.setParameters(dn);
+
+        const int n = 32768;
+        Stereo s(n);
+        for (int i = 0; i < n; ++i)
+        {
+            const float v = (float) std::sin(2.0 * kPi * 1000.0 * i / fs);
+            s.l[i] = v; s.r[i] = v;
+        }
+        std::vector<float> inCopy = s.l;
+        run(e1, s); run(e2, s);
+        const int off = n / 2;
+        const double diff = maxAbsDiff(inCopy.data() + off, s.l.data() + off, n - off);
+        check(diff < 1e-3, "P2 reciprocity +6/-6 ≈ unity");
+    }
+
+    // Independent stereo state: only L excited, R must stay silent.
+    {
+        CuanticEngine eng; eng.prepare(fs, 2);
+        CuanticParams p; p.midGainDb = 9.0f;
+        eng.setParameters(p);
+        Stereo s(4096);
+        for (int i = 0; i < s.size(); ++i) { s.l[i] = std::sin(i * 0.05f); s.r[i] = 0.0f; }
+        run(eng, s);
+        check(peak(s.r.data(), s.size()) < 1e-9, "P2 bell no L->R bleed");
+    }
+}
+
 } // namespace
 
 int main()
@@ -153,7 +239,10 @@ int main()
     std::printf("Cuantic EQ DSP tests\n");
 
     for (double fs : { 44100.0, 48000.0, 96000.0, 192000.0 })
+    {
         runPhase1(fs);
+        runPhase2(fs);
+    }
 
     const int f = failureCount();
     std::printf(f == 0 ? "\nALL PASSED\n" : "\n%d CHECK(S) FAILED\n", f);
