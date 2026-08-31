@@ -4,9 +4,12 @@
 // processor fills a CuanticParams once per block via setParameters() and then
 // calls process(). All audio-thread methods are noexcept and allocation-free.
 //
-// Phase 1 scope: Input Trim, Output Trim and a smooth, level-safe Global Bypass.
-// The EQ chain is currently an identity pass-through (transparent). Later phases
-// add the filter chain, dynamic band and console between the trims.
+// Signal chain (per channel, independent state):
+//   Input Trim -> HPF -> Low Shelf -> Low-Mid -> Mid -> High-Mid -> High Shelf
+//   -> LPF -> [Console] -> Output Trim, with a smooth level-safe Global Bypass.
+//
+// Coefficients (shared L/R, since both channels use the same EQ settings) are
+// recomputed only when the relevant parameters change.
 
 #pragma once
 
@@ -20,17 +23,9 @@ class CuanticEngine {
 public:
     static constexpr int kMaxChannels = 2;
 
-    // Allocate/prepare for a given sample rate and channel count. NOT
-    // realtime-safe — call from prepareToPlay, never from process().
     void prepare(double sampleRate, int numChannels) noexcept;
-
-    // Reset all smoothing/filter state without reallocating.
     void reset() noexcept;
-
-    // Push new target parameter values (call once per block, before process).
     void setParameters(const CuanticParams& p) noexcept;
-
-    // Process `numChannels` de-interleaved buffers of `numSamples` in place.
     void process(float* const* channels, int numChannels, int numSamples) noexcept;
 
     double getSampleRate() const noexcept { return sampleRate_; }
@@ -38,8 +33,9 @@ public:
 private:
     static float dbToGain(float db) noexcept;
 
-    // Recompute filter coefficients from params_ when the relevant values have
-    // changed since the last update. Bounded math, no allocation — RT-safe.
+    // Butterworth section Q for section `k` of an `n`-section cascade.
+    static double butterworthQ(int k, int nSections) noexcept;
+
     void updateCoefficients() noexcept;
 
     double sampleRate_ = 44100.0;
@@ -52,11 +48,39 @@ private:
     SmoothedValue outputTrimGain_;
     SmoothedValue bypassMix_;   // 1 = active (wet), 0 = bypassed (dry)
 
-    // --- Static EQ bands (one Biquad per channel per band) ---
-    Biquad midBell_[kMaxChannels];
+    // --- Per-channel filter state (all bands, independent L/R state) ---
+    struct ChannelStrip {
+        Biquad hpf[kMaxFilterSections];
+        Biquad lowShelf;
+        Biquad lowMid;
+        Biquad mid;
+        Biquad highMid;
+        Biquad highShelf;
+        Biquad lpf[kMaxFilterSections];
 
-    // Cached params used to detect when coefficients must be recomputed.
-    float cachedMidFreq_ = -1.0f, cachedMidGain_ = -1.0f, cachedMidQ_ = -1.0f;
+        void reset() noexcept
+        {
+            for (auto& b : hpf) b.reset();
+            lowShelf.reset(); lowMid.reset(); mid.reset();
+            highMid.reset(); highShelf.reset();
+            for (auto& b : lpf) b.reset();
+        }
+    };
+
+    ChannelStrip channels_[kMaxChannels];
+
+    // Active cascade depth (0 == band disabled/pass-through).
+    int hpfSections_ = 0;
+    int lpfSections_ = 0;
+
+    // Snapshot of the params last used to compute coefficients, for change
+    // detection (avoids recomputing every block).
+    CuanticParams cached_{};
+    bool haveCache_ = false;
+
+    // Apply a coefficient to the given band across all channels.
+    void setHpfCoeffs(int section, const BiquadCoeffs& c) noexcept;
+    void setLpfCoeffs(int section, const BiquadCoeffs& c) noexcept;
 };
 
 } // namespace cuantic

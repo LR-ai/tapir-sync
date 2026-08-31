@@ -232,6 +232,94 @@ void runPhase2(double fs)
     }
 }
 
+// Measure gain (dB) with a fresh engine at frequency f for params p.
+double gainAt(const CuanticParams& p, double f, double fs)
+{
+    CuanticEngine eng; eng.prepare(fs, 2); eng.setParameters(p);
+    return measureGainDb(eng, f, fs);
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3 — full static chain + HPF/LPF slope cascades.
+// ---------------------------------------------------------------------------
+void runPhase3(double fs)
+{
+    std::printf("[Phase 3] fs=%.0f\n", fs);
+
+    // Full chain, all bands neutral, filters Off -> exact identity.
+    {
+        CuanticEngine eng; eng.prepare(fs, 2);
+        eng.setParameters(CuanticParams{});
+        Stereo in(4096); fillNoise(in);
+        Stereo out(4096); out.l = in.l; out.r = in.r;
+        run(eng, out);
+        check(maxAbsDiff(in.l.data(), out.l.data(), in.size()) < 1e-5,
+              "P3 full chain flat transparent");
+    }
+
+    // Low shelf +6 dB: boosts lows, ~flat well above corner.
+    {
+        CuanticParams p; p.lowShelfFreqHz = 120.0f; p.lowShelfGainDb = 6.0f;
+        check(std::fabs(gainAt(p, 30.0, fs) - 6.0) < 0.6, "P3 low shelf +6 at 30 Hz");
+        check(std::fabs(gainAt(p, 8000.0, fs)) < 0.5,     "P3 low shelf flat at 8 kHz");
+    }
+
+    // High shelf +6 dB: boosts highs, ~flat well below corner.
+    {
+        CuanticParams p; p.highShelfFreqHz = 8000.0f; p.highShelfGainDb = 6.0f;
+        const double hi = fs > 40000.0 ? 18000.0 : 0.45 * fs; // stay below Nyquist
+        check(std::fabs(gainAt(p, hi, fs) - 6.0) < 0.9,   "P3 high shelf +6 up high");
+        check(std::fabs(gainAt(p, 200.0, fs)) < 0.5,      "P3 high shelf flat at 200 Hz");
+    }
+
+    // Low-mid & high-mid bells hit their target gain at center.
+    {
+        CuanticParams p; p.lowMidFreqHz = 250.0f; p.lowMidGainDb = -8.0f; p.lowMidQ = 2.0f;
+        check(std::fabs(gainAt(p, 250.0, fs) + 8.0) < 0.3, "P3 low-mid -8 at 250 Hz");
+
+        CuanticParams q; q.highMidFreqHz = 4000.0f; q.highMidGainDb = 5.0f; q.highMidQ = 2.0f;
+        check(std::fabs(gainAt(q, 4000.0, fs) - 5.0) < 0.3, "P3 high-mid +5 at 4 kHz");
+    }
+
+    // HPF slopes: -3 dB at cutoff, and exact Butterworth magnitude one octave
+    // below cutoff = -10 log10(1 + 2^(2M)), M = 2*sections. This directly
+    // pins the filter order (12/24/36/48 dB/oct).
+    {
+        const FilterSlope slopes[] = { FilterSlope::Slope12, FilterSlope::Slope24,
+                                       FilterSlope::Slope36, FilterSlope::Slope48 };
+        const double fc = 1000.0;
+        for (auto sl : slopes)
+        {
+            const int sec = slopeToSections(sl);
+            const int M = 2 * sec;
+            const double expected = -10.0 * std::log10(1.0 + std::pow(2.0, 2.0 * M));
+            CuanticParams p; p.hpfFreqHz = (float) fc; p.hpfSlope = sl;
+            check(std::fabs(gainAt(p, fc, fs) + 3.01) < 0.6,
+                  "P3 HPF -3dB at cutoff (" + std::to_string(12 * sec) + " dB/oct)");
+            check(std::fabs(gainAt(p, fc / 2.0, fs) - expected) < 0.5,
+                  "P3 HPF order matches " + std::to_string(12 * sec) + " dB/oct");
+        }
+    }
+
+    // LPF slopes: same, measured one octave above cutoff.
+    {
+        const FilterSlope slopes[] = { FilterSlope::Slope12, FilterSlope::Slope24,
+                                       FilterSlope::Slope36, FilterSlope::Slope48 };
+        const double fc = 1000.0;
+        for (auto sl : slopes)
+        {
+            const int sec = slopeToSections(sl);
+            const int M = 2 * sec;
+            const double expected = -10.0 * std::log10(1.0 + std::pow(2.0, 2.0 * M));
+            CuanticParams p; p.lpfFreqHz = (float) fc; p.lpfSlope = sl;
+            check(std::fabs(gainAt(p, fc, fs) + 3.01) < 0.6,
+                  "P3 LPF -3dB at cutoff (" + std::to_string(12 * sec) + " dB/oct)");
+            check(std::fabs(gainAt(p, fc * 2.0, fs) - expected) < 0.5,
+                  "P3 LPF order matches " + std::to_string(12 * sec) + " dB/oct");
+        }
+    }
+}
+
 } // namespace
 
 int main()
@@ -242,6 +330,7 @@ int main()
     {
         runPhase1(fs);
         runPhase2(fs);
+        runPhase3(fs);
     }
 
     const int f = failureCount();
