@@ -1,0 +1,108 @@
+# Cuantic EQ — Implementation Plan
+
+Provisional name: **Cuantic EQ**. Original stereo musical/precision EQ plugin
+for macOS (JUCE). "Mix into it" philosophy. V1: cascaded 2nd-order IIR biquads,
+zero latency.
+
+## Current status
+
+- Phase 0 complete: repo audited, baseline builds, plan written.
+- Repo previously held only `tapir_sync` (a small C++17 shared-memory library),
+  unrelated to this product. User confirmed "this is new; I don't care what's in
+  this repo" — so Cuantic EQ is added as a new, self-contained project. The
+  existing `tapir_sync` library and its test are left intact (no functional code
+  is deleted); its target still builds so CI stays green.
+
+## Detected architecture / environment
+
+- Build system: **CMake** (3.28 available; project requires >= 3.15).
+- Compilers: g++ 13.3, clang 18.1. C++17 available (core targets C++17).
+- Existing targets: `tapir_sync` (STATIC lib) + `tapir_sync_selftest` (ctest).
+- No JUCE present in the environment. ALSA / X11 dev libs **not** installed:
+  this headless Linux **cannot** build the JUCE GUI or any macOS AU/VST3.
+- Product target platform is macOS (AU + VST3), built by the user in Xcode/JUCE.
+
+## Architecture decision (key)
+
+Split into two layers:
+
+1. **`dsp/` — pure C++17 DSP core, no JUCE.** Biquad, RBJ coefficient design,
+   per-channel filter chain, HPF/LPF cascades, dynamic band, console saturation,
+   parameter smoothing, and a plain `CuanticParams` value struct + a shared
+   parameter-descriptor table (IDs / ranges / defaults). Compiled and
+   **unit-tested here** every phase via CMake/ctest — this is where all the
+   numeric acceptance tests live (transparency, reciprocity, slopes, dynamic…).
+
+2. **`plugin/` — thin JUCE wrapper.** `AudioProcessor` (builds APVTS from the
+   shared descriptor table, owns the DSP core) + `AudioProcessorEditor` (UI,
+   response curve, meters, analyzer). Compiled only when JUCE is available,
+   behind an **off-by-default** CMake option `CUANTIC_BUILD_PLUGIN`. The default
+   `cmake -B build` and CI keep building only the JUCE-free core + tests, so no
+   dependency is added to the verifiable build.
+
+Rationale: keeps priorities 1–6 (audio correctness, RT-safety, transparency,
+stability) fully verifiable in this environment, and delivers the UI (priority 7)
+as reviewable JUCE code the user compiles on macOS. The DSP curve shown in the UI
+is computed from the **same** coefficient code as the audio path.
+
+## Relevant files
+
+- `CMakeLists.txt` — add `dsp/` core lib + `dsp/test` ctest; add optional
+  `plugin/` (guarded by `CUANTIC_BUILD_PLUGIN`, default OFF).
+- `dsp/` (new) — core DSP + params (JUCE-free).
+- `dsp/test/` (new) — acceptance/unit tests.
+- `plugin/` (new) — JUCE processor + editor.
+- `docs/IMPLEMENTATION_PLAN.md`, `docs/VALIDATION.md` (Phase 10).
+- Untouched: `TapirSync/`, `test/main.cpp`, `README.md`.
+
+## Risks
+
+- **JUCE dependency**: inherent to the product but heavyweight; not fetched into
+  the default build. UI/plugin phases are validated by the user on macOS.
+- **Console saturation aliasing** (no oversampling in V1): mitigate with very low
+  drive + gentle tanh; if audible aliasing appears, document and STOP to ask
+  before adding oversampling.
+- **Filter stability near Nyquist**: clamp frequencies to a safe margin below
+  Nyquist; validate at 44.1/48/96/192 kHz.
+- **RT-safety**: no allocations/locks/IO in the audio path; smoothing + coeff
+  recompute only when a parameter changed.
+
+## Phases
+
+- **0** Audit & plan — DONE.
+- **1** Params skeleton: shared descriptor table + `CuanticParams`; JUCE APVTS
+  wrapper; Input/Output trim + smooth global bypass; transparent processing.
+- **2** Bell EQ base (RBJ) + transparency/frequency/reciprocity tests.
+- **3** Full static chain: HPF, Low Shelf, Low-Mid, Mid, High-Mid (static),
+  High Shelf, LPF; slope cascades; flat when neutral.
+- **4** Smoothing & automation transitions (gain/trim/drive/amount; filter
+  type/slope/bypass crossfades).
+- **5** Dynamic EQ (High-Mid downward), band-limited detector RMS/Peak, GR meter.
+- **6** Functional JUCE UI for all params + meters + GR.
+- **7** Response curve + interactive nodes (from DSP coefficients).
+- **8** Optional post-EQ FFT analyzer (lock-free FIFO, off the audio thread).
+- **9** Console mode + Amount macro with level compensation.
+- **10** Final validation + `docs/VALIDATION.md` + manual DAW checklist.
+
+## Acceptance tests (numeric, run in `dsp/test`)
+
+1. Transparency null test (all flat) — in ≈ out within FP error.
+2. Reciprocity: bell +6/−6 dB same f/Q ≈ 0 dB combined.
+3. Frequency response checks at 100 Hz / 1 kHz / 10 kHz; log freq mapping.
+4. HPF/LPF slopes at 12/24/36/48 dB/oct.
+5. Automation: fast param moves — no NaN/Inf/denormal/clicks (energy checks).
+6. Mono & stereo; no L/R bleed; 44.1/48/96/192 kHz stability.
+7. Dynamic EQ: threshold/range/attack/release/knee; out-of-band rejection;
+   disabled == static bell.
+8. Gain: bypass & console engage cause no unexpected level change; Amount 0
+   neutral except active HPF/LPF and trims.
+9. CPU/no-alloc: clean mode lightweight (design constraint; asserted by no-alloc
+   structure).
+10. State save/restore round-trip of every parameter (JUCE layer).
+
+## Pending decisions
+
+- **JUCE acquisition/version** for the `plugin/` target (FetchContent tag vs.
+  system JUCE) — to confirm with user when wiring the macOS build; does not block
+  the DSP core. Proceeding with the JUCE-free core meanwhile.
+- Oversampling for Console only if audible aliasing is found (ask first).
