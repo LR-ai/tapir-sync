@@ -27,6 +27,7 @@ inline double responseButterworthQ(int k, int nSections)
 inline double totalMagnitude(const CuanticParams& p, double freqHz, double sampleRate)
 {
     double mag = 1.0;
+    const float amt = p.amountPercent * 0.01f; // Amount scales band gains (matches DSP)
 
     // HPF cascade.
     {
@@ -35,11 +36,11 @@ inline double totalMagnitude(const CuanticParams& p, double freqHz, double sampl
             mag *= biquadMagnitude(coeff::highPass(p.hpfFreqHz, responseButterworthQ(k, sec), sampleRate),
                                    freqHz, sampleRate);
     }
-    mag *= biquadMagnitude(coeff::lowShelf(p.lowShelfFreqHz, p.lowShelfSlope, p.lowShelfGainDb, sampleRate), freqHz, sampleRate);
-    mag *= biquadMagnitude(coeff::bell(p.lowMidFreqHz, p.lowMidQ, p.lowMidGainDb, sampleRate), freqHz, sampleRate);
-    mag *= biquadMagnitude(coeff::bell(p.midFreqHz, p.midQ, p.midGainDb, sampleRate), freqHz, sampleRate);
-    mag *= biquadMagnitude(coeff::bell(p.highMidFreqHz, p.highMidQ, p.highMidGainDb, sampleRate), freqHz, sampleRate);
-    mag *= biquadMagnitude(coeff::highShelf(p.highShelfFreqHz, p.highShelfSlope, p.highShelfGainDb, sampleRate), freqHz, sampleRate);
+    mag *= biquadMagnitude(coeff::lowShelf(p.lowShelfFreqHz, p.lowShelfSlope, p.lowShelfGainDb * amt, sampleRate), freqHz, sampleRate);
+    mag *= biquadMagnitude(coeff::bell(p.lowMidFreqHz, p.lowMidQ, p.lowMidGainDb * amt, sampleRate), freqHz, sampleRate);
+    mag *= biquadMagnitude(coeff::bell(p.midFreqHz, p.midQ, p.midGainDb * amt, sampleRate), freqHz, sampleRate);
+    mag *= biquadMagnitude(coeff::bell(p.highMidFreqHz, p.highMidQ, p.highMidGainDb * amt, sampleRate), freqHz, sampleRate);
+    mag *= biquadMagnitude(coeff::highShelf(p.highShelfFreqHz, p.highShelfSlope, p.highShelfGainDb * amt, sampleRate), freqHz, sampleRate);
     {
         const int sec = slopeToSections(p.lpfSlope);
         for (int k = 0; k < sec; ++k)

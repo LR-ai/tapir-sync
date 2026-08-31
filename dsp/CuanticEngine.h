@@ -59,6 +59,8 @@ private:
         float midFreq = 0, midGain = 0, midQ = 0;
         float highMidFreq = 0, highMidGain = 0, highMidQ = 0;
         float highShelfFreq = 0, highShelfGain = 0, highShelfSlope = 0;
+        float amount = 1.0f;        // 0..1 macro factor
+        float consoleDrive = 0.0f;  // 0..1, gated by consoleEnabled
     };
 
     void snapSmoothToTarget() noexcept;          // jump smoothed = target
@@ -99,6 +101,11 @@ private:
         }
     };
     ChannelStrip channels_[kMaxChannels];
+
+    // --- Console saturation (per block, gain-compensated tanh) ---
+    bool  consoleOn_  = false;
+    float consoleDriveEff_ = 0.0f; // effective drive this block (drive * amount)
+    float consoleG_   = 1.0f;      // pre-gain
 
     // --- Dynamic band (High-Mid downward) ---
     float detState_    = 0.0f;   // envelope state (|x| for Peak, x^2 for RMS)

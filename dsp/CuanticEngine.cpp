@@ -46,6 +46,8 @@ void CuanticEngine::snapSmoothToTarget() noexcept
     s.midFreq = p.midFreqHz; s.midGain = p.midGainDb; s.midQ = p.midQ;
     s.highMidFreq = p.highMidFreqHz; s.highMidGain = p.highMidGainDb; s.highMidQ = p.highMidQ;
     s.highShelfFreq = p.highShelfFreqHz; s.highShelfGain = p.highShelfGainDb; s.highShelfSlope = p.highShelfSlope;
+    s.amount = p.amountPercent * 0.01f;
+    s.consoleDrive = p.consoleEnabled ? p.consoleDrive : 0.0f;
 }
 
 bool CuanticEngine::advanceSmooth() noexcept
@@ -71,6 +73,8 @@ bool CuanticEngine::advanceSmooth() noexcept
     m |= stepToward(s.highShelfFreq, p.highShelfFreqHz, a);
     m |= stepToward(s.highShelfGain, p.highShelfGainDb, a);
     m |= stepToward(s.highShelfSlope, p.highShelfSlope, a);
+    m |= stepToward(s.amount, p.amountPercent * 0.01f, a);
+    m |= stepToward(s.consoleDrive, p.consoleEnabled ? p.consoleDrive : 0.0f, a);
     return m;
 }
 
@@ -95,25 +99,31 @@ void CuanticEngine::designLpfBank(int bank, int sections, float freq) noexcept
 void CuanticEngine::recomputeBandCoeffs() noexcept
 {
     const SmoothParams& s = smoothed_;
+    const float amt = s.amount;   // Amount macro scales band gains (dB * amount).
 
     // Shelves / bells.
     {
-        const BiquadCoeffs c = coeff::lowShelf(s.lowShelfFreq, s.lowShelfSlope, s.lowShelfGain, sampleRate_);
+        const BiquadCoeffs c = coeff::lowShelf(s.lowShelfFreq, s.lowShelfSlope, s.lowShelfGain * amt, sampleRate_);
         for (auto& ch : channels_) ch.lowShelf.setCoeffs(c);
     }
     {
-        const BiquadCoeffs c = coeff::bell(s.lowMidFreq, s.lowMidQ, s.lowMidGain, sampleRate_);
+        const BiquadCoeffs c = coeff::bell(s.lowMidFreq, s.lowMidQ, s.lowMidGain * amt, sampleRate_);
         for (auto& ch : channels_) ch.lowMid.setCoeffs(c);
     }
     {
-        const BiquadCoeffs c = coeff::bell(s.midFreq, s.midQ, s.midGain, sampleRate_);
+        const BiquadCoeffs c = coeff::bell(s.midFreq, s.midQ, s.midGain * amt, sampleRate_);
         for (auto& ch : channels_) ch.mid.setCoeffs(c);
     }
-    designHighMid();   // includes the current dynamic reduction (0 if disabled)
+    designHighMid();   // includes Amount scaling + dynamic reduction (0 if disabled)
     {
-        const BiquadCoeffs c = coeff::highShelf(s.highShelfFreq, s.highShelfSlope, s.highShelfGain, sampleRate_);
+        const BiquadCoeffs c = coeff::highShelf(s.highShelfFreq, s.highShelfSlope, s.highShelfGain * amt, sampleRate_);
         for (auto& ch : channels_) ch.highShelf.setCoeffs(c);
     }
+
+    // Console (per-block, gain-compensated). Effective drive = drive * amount.
+    consoleDriveEff_ = s.consoleDrive * amt;
+    consoleOn_ = consoleDriveEff_ > 1.0e-5f;
+    consoleG_  = 1.0f + consoleDriveEff_ * 2.0f;
     // Detector band-pass tracks the high-mid frequency / Q.
     {
         const BiquadCoeffs d = coeff::bandPass(s.highMidFreq, s.highMidQ, sampleRate_);
@@ -140,9 +150,9 @@ void CuanticEngine::updateDetectorTimes() noexcept
 
 void CuanticEngine::designHighMid() noexcept
 {
-    // Effective gain = static gain + dynamic reduction (<= 0). When dynamic is
-    // disabled, dynReductionDb_ is held at 0 so this is a plain static bell.
-    const float effGain = smoothed_.highMidGain + dynReductionDb_;
+    // Effective gain = (static gain * Amount) + dynamic reduction (<= 0). When
+    // dynamic is disabled, dynReductionDb_ is held at 0 so this is a static bell.
+    const float effGain = smoothed_.highMidGain * smoothed_.amount + dynReductionDb_;
     const BiquadCoeffs c = coeff::bell(smoothed_.highMidFreq, smoothed_.highMidQ, effGain, sampleRate_);
     for (auto& ch : channels_) ch.highMid.setCoeffs(c);
 }
@@ -179,7 +189,7 @@ void CuanticEngine::updateDynamicReduction() noexcept
     else
         gc = 0.0f;
 
-    const float range = params_.dynamicRangeDb; // <= 0
+    const float range = params_.dynamicRangeDb * smoothed_.amount; // Amount scales range
     dynReductionDb_ = gc < range ? range : gc;   // clamp to max reduction
     uiReductionDb_.store(dynReductionDb_, std::memory_order_relaxed);
 }
@@ -400,7 +410,14 @@ void CuanticEngine::process(float* const* channels, int numChannels, int numSamp
                 else
                     wet = outCur;
 
-                // (Console saturation inserted here in Phase 9)
+                // Console: gentle gain-compensated tanh, blended by drive so
+                // drive->0 (and disabled) is exactly transparent.
+                if (consoleOn_)
+                {
+                    const float sat = std::tanh(consoleG_ * wet) / consoleG_;
+                    wet += consoleDriveEff_ * (sat - wet);
+                }
+
                 wet *= outG;
                 channels[ch][n] = dry + (wet - dry) * mix;
             }

@@ -548,6 +548,84 @@ void runResponseCurve(double fs)
     }
 }
 
+// ---------------------------------------------------------------------------
+// Phase 9 — Console mode + Amount macro.
+// ---------------------------------------------------------------------------
+void runPhase9(double fs)
+{
+    std::printf("[Phase 9] fs=%.0f\n", fs);
+
+    // Console disabled -> fully transparent (with EQ flat).
+    {
+        CuanticEngine eng; eng.prepare(fs, 2);
+        CuanticParams p; p.consoleEnabled = false; p.consoleDrive = 0.8f;
+        eng.setParameters(p);
+        Stereo in(4096); fillNoise(in, 0.4f, 3);
+        Stereo out(4096); out.l = in.l; out.r = in.r;
+        run(eng, out);
+        check(maxAbsDiff(in.l.data(), out.l.data(), in.size()) < 1e-6,
+              "P9 console disabled: transparent");
+    }
+
+    // Console engaged at low level: near-unity (gain-compensated), no big jump.
+    {
+        CuanticEngine on; on.prepare(fs, 2);
+        CuanticParams p; p.consoleEnabled = true; p.consoleDrive = 0.15f;
+        on.setParameters(p);
+        // settle then measure a quiet tone's level change vs dry.
+        Stereo z((int)(0.2*fs)); run(on, z);
+        const int n = 8192;
+        Stereo s(n);
+        for (int i = 0; i < n; ++i) { float v = 0.05f * (float) std::sin(2.0*kPi*1000.0*i/fs); s.l[i]=v; s.r[i]=v; }
+        std::vector<float> in = s.l;
+        run(on, s);
+        const double di = rms(in.data()+n/2, n/2), doo = rms(s.l.data()+n/2, n/2);
+        const double dbChange = 20.0*std::log10(doo/di);
+        check(std::fabs(dbChange) < 0.5, "P9 console low-level ~unity (compensated)");
+        check(isFiniteBuf(s.l.data(), n), "P9 console finite");
+    }
+
+    // Console engaged is bounded (no runaway) on a hot signal.
+    {
+        CuanticEngine on; on.prepare(fs, 2);
+        CuanticParams p; p.consoleEnabled = true; p.consoleDrive = 1.0f;
+        on.setParameters(p);
+        Stereo s(4096);
+        for (int i = 0; i < s.size(); ++i) { s.l[i] = 0.9f; s.r[i] = -0.9f; }
+        run(on, s);
+        check(peak(s.l.data(), s.size()) <= 1.0001, "P9 console output bounded");
+    }
+
+    // Amount = 0 -> band gains neutral, but HPF/LPF and trims preserved.
+    {
+        CuanticParams p;
+        p.amountPercent = 0.0f;
+        p.lowShelfGainDb = 12.0f; p.midGainDb = -12.0f; p.highShelfGainDb = 9.0f;
+        p.lowMidGainDb = 6.0f; p.highMidGainDb = -6.0f;
+        p.hpfFreqHz = 200.0f; p.hpfSlope = FilterSlope::Slope24;   // still active
+        p.outputTrimDb = 6.0f;                                     // preserved
+
+        // At 1 kHz (above HPF, EQ would matter) amount=0 => only trim, ~+6 dB.
+        check(std::fabs(gainAt(p, 1000.0, fs) - 6.0) < 0.3, "P9 amount=0: only trim at 1 kHz");
+        // HPF still attenuates below cutoff: at 50 Hz strong attenuation remains.
+        check(gainAt(p, 50.0, fs) < -6.0, "P9 amount=0: HPF still active");
+    }
+
+    // Amount scales EQ gain linearly: 50% of a +12 dB shelf ~ +6 dB.
+    {
+        CuanticParams p; p.lowShelfFreqHz = 100.0f; p.lowShelfGainDb = 12.0f; p.amountPercent = 50.0f;
+        check(std::fabs(gainAt(p, 30.0, fs) - 6.0) < 0.6, "P9 amount=50% halves shelf gain");
+    }
+
+    // Response helper honors Amount too (curve == DSP with amount).
+    {
+        CuanticParams p; p.midFreqHz = 1000.0f; p.midGainDb = 10.0f; p.midQ = 1.5f; p.amountPercent = 40.0f;
+        const double analytic = totalMagnitudeDb(p, 1000.0, fs);
+        const double measured = gainAt(p, 1000.0, fs);
+        check(std::fabs(analytic - measured) < 0.3, "P9 curve matches DSP with amount");
+    }
+}
+
 } // namespace
 
 int main()
@@ -562,6 +640,7 @@ int main()
         runPhase4(fs);
         runPhase5(fs);
         runResponseCurve(fs);
+        runPhase9(fs);
     }
 
     const int f = failureCount();
