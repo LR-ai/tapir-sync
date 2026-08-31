@@ -6,8 +6,9 @@
 
 namespace cuantic {
 
-// Smoothing time for continuous gain-type parameters and the bypass crossfade.
-static constexpr double kSmoothSeconds = 0.02; // 20 ms
+static constexpr double kSmoothSeconds     = 0.02; // trims / bypass ramp
+static constexpr double kParamSmoothSeconds = 0.03; // EQ param glide
+static constexpr double kSlopeXfadeSeconds  = 0.02; // HPF/LPF slope crossfade
 
 float CuanticEngine::dbToGain(float db) noexcept
 {
@@ -16,13 +17,115 @@ float CuanticEngine::dbToGain(float db) noexcept
 
 double CuanticEngine::butterworthQ(int k, int nSections) noexcept
 {
-    // A cascade of nSections 2nd-order sections realises a Butterworth of order
-    // M = 2*nSections. Section k has Q = 1 / (2 cos(theta_k)),
-    // theta_k = pi(2k+1)/(2M).
     const int M = 2 * nSections;
     const double theta = M_PI * (2.0 * k + 1.0) / (2.0 * M);
     const double c = std::cos(theta);
     return 1.0 / (2.0 * (c > 1e-9 ? c : 1e-9));
+}
+
+// One-pole step of a smoothed value toward target; snaps when close. Returns
+// true while still moving.
+static inline bool stepToward(float& cur, float target, float alpha) noexcept
+{
+    cur += (target - cur) * alpha;
+    if (std::fabs(target - cur) <= 1.0e-4f * std::fabs(target) + 1.0e-6f)
+    {
+        cur = target;
+        return false;
+    }
+    return true;
+}
+
+void CuanticEngine::snapSmoothToTarget() noexcept
+{
+    const CuanticParams& p = params_;
+    SmoothParams& s = smoothed_;
+    s.hpfFreq = p.hpfFreqHz;   s.lpfFreq = p.lpfFreqHz;
+    s.lowShelfFreq = p.lowShelfFreqHz; s.lowShelfGain = p.lowShelfGainDb; s.lowShelfSlope = p.lowShelfSlope;
+    s.lowMidFreq = p.lowMidFreqHz; s.lowMidGain = p.lowMidGainDb; s.lowMidQ = p.lowMidQ;
+    s.midFreq = p.midFreqHz; s.midGain = p.midGainDb; s.midQ = p.midQ;
+    s.highMidFreq = p.highMidFreqHz; s.highMidGain = p.highMidGainDb; s.highMidQ = p.highMidQ;
+    s.highShelfFreq = p.highShelfFreqHz; s.highShelfGain = p.highShelfGainDb; s.highShelfSlope = p.highShelfSlope;
+}
+
+bool CuanticEngine::advanceSmooth() noexcept
+{
+    const CuanticParams& p = params_;
+    SmoothParams& s = smoothed_;
+    const float a = smoothAlpha_;
+    bool m = false;
+    m |= stepToward(s.hpfFreq, p.hpfFreqHz, a);
+    m |= stepToward(s.lpfFreq, p.lpfFreqHz, a);
+    m |= stepToward(s.lowShelfFreq, p.lowShelfFreqHz, a);
+    m |= stepToward(s.lowShelfGain, p.lowShelfGainDb, a);
+    m |= stepToward(s.lowShelfSlope, p.lowShelfSlope, a);
+    m |= stepToward(s.lowMidFreq, p.lowMidFreqHz, a);
+    m |= stepToward(s.lowMidGain, p.lowMidGainDb, a);
+    m |= stepToward(s.lowMidQ, p.lowMidQ, a);
+    m |= stepToward(s.midFreq, p.midFreqHz, a);
+    m |= stepToward(s.midGain, p.midGainDb, a);
+    m |= stepToward(s.midQ, p.midQ, a);
+    m |= stepToward(s.highMidFreq, p.highMidFreqHz, a);
+    m |= stepToward(s.highMidGain, p.highMidGainDb, a);
+    m |= stepToward(s.highMidQ, p.highMidQ, a);
+    m |= stepToward(s.highShelfFreq, p.highShelfFreqHz, a);
+    m |= stepToward(s.highShelfGain, p.highShelfGainDb, a);
+    m |= stepToward(s.highShelfSlope, p.highShelfSlope, a);
+    return m;
+}
+
+void CuanticEngine::designHpfBank(int bank, int sections, float freq) noexcept
+{
+    for (int k = 0; k < sections; ++k)
+    {
+        const BiquadCoeffs c = coeff::highPass(freq, butterworthQ(k, sections), sampleRate_);
+        for (auto& ch : channels_) ch.hpf[bank][k].setCoeffs(c);
+    }
+}
+
+void CuanticEngine::designLpfBank(int bank, int sections, float freq) noexcept
+{
+    for (int k = 0; k < sections; ++k)
+    {
+        const BiquadCoeffs c = coeff::lowPass(freq, butterworthQ(k, sections), sampleRate_);
+        for (auto& ch : channels_) ch.lpf[bank][k].setCoeffs(c);
+    }
+}
+
+void CuanticEngine::recomputeBandCoeffs() noexcept
+{
+    const SmoothParams& s = smoothed_;
+
+    // Shelves / bells.
+    {
+        const BiquadCoeffs c = coeff::lowShelf(s.lowShelfFreq, s.lowShelfSlope, s.lowShelfGain, sampleRate_);
+        for (auto& ch : channels_) ch.lowShelf.setCoeffs(c);
+    }
+    {
+        const BiquadCoeffs c = coeff::bell(s.lowMidFreq, s.lowMidQ, s.lowMidGain, sampleRate_);
+        for (auto& ch : channels_) ch.lowMid.setCoeffs(c);
+    }
+    {
+        const BiquadCoeffs c = coeff::bell(s.midFreq, s.midQ, s.midGain, sampleRate_);
+        for (auto& ch : channels_) ch.mid.setCoeffs(c);
+    }
+    {
+        const BiquadCoeffs c = coeff::bell(s.highMidFreq, s.highMidQ, s.highMidGain, sampleRate_);
+        for (auto& ch : channels_) ch.highMid.setCoeffs(c);
+    }
+    {
+        const BiquadCoeffs c = coeff::highShelf(s.highShelfFreq, s.highShelfSlope, s.highShelfGain, sampleRate_);
+        for (auto& ch : channels_) ch.highShelf.setCoeffs(c);
+    }
+
+    // HPF/LPF cur (and incoming, during a transition) banks track smoothed freq.
+    designHpfBank(hpfState_.curBank, hpfState_.curSections, s.hpfFreq);
+    if (hpfState_.xfadeCountdown > 0)
+        designHpfBank(1 - hpfState_.curBank, hpfState_.incSections, s.hpfFreq);
+
+    designLpfBank(lpfState_.curBank, lpfState_.curSections, s.lpfFreq);
+    if (lpfState_.xfadeCountdown > 0)
+        designLpfBank(1 - lpfState_.curBank, lpfState_.incSections, s.lpfFreq);
 }
 
 void CuanticEngine::prepare(double sampleRate, int numChannels) noexcept
@@ -35,14 +138,24 @@ void CuanticEngine::prepare(double sampleRate, int numChannels) noexcept
     inputTrimGain_.reset(sampleRate_, kSmoothSeconds);
     outputTrimGain_.reset(sampleRate_, kSmoothSeconds);
     bypassMix_.reset(sampleRate_, kSmoothSeconds);
-
     inputTrimGain_.setCurrentAndTarget(dbToGain(params_.inputTrimDb));
     outputTrimGain_.setCurrentAndTarget(dbToGain(params_.outputTrimDb));
     bypassMix_.setCurrentAndTarget(params_.globalBypass ? 0.0f : 1.0f);
 
-    for (auto& ch : channels_) ch.reset();
-    haveCache_ = false;         // force full coefficient recompute
-    updateCoefficients();
+    // One-pole coefficient for a control-block-rate glide.
+    const double tauBlocks = (kParamSmoothSeconds * sampleRate_) / (double) kControlBlock;
+    smoothAlpha_ = tauBlocks > 0.0 ? (float) (1.0 - std::exp(-1.0 / tauBlocks)) : 1.0f;
+
+    for (auto& ch : channels_) ch.resetAll();
+
+    hpfState_ = CascadeState{};
+    lpfState_ = CascadeState{};
+    hpfState_.curSections = slopeToSections(params_.hpfSlope);
+    lpfState_.curSections = slopeToSections(params_.lpfSlope);
+
+    snapSmoothToTarget();
+    recomputeBandCoeffs();
+    smoothing_ = false;
 }
 
 void CuanticEngine::reset() noexcept
@@ -50,93 +163,70 @@ void CuanticEngine::reset() noexcept
     inputTrimGain_.setCurrentAndTarget(dbToGain(params_.inputTrimDb));
     outputTrimGain_.setCurrentAndTarget(dbToGain(params_.outputTrimDb));
     bypassMix_.setCurrentAndTarget(params_.globalBypass ? 0.0f : 1.0f);
-    for (auto& ch : channels_) ch.reset();
+    for (auto& ch : channels_) ch.resetAll();
+    hpfState_.xfadeCountdown = 0;
+    lpfState_.xfadeCountdown = 0;
 }
 
-void CuanticEngine::setHpfCoeffs(int section, const BiquadCoeffs& c) noexcept
+void CuanticEngine::startSlopeTransitionsIfNeeded(const CuanticParams& prev) noexcept
 {
-    for (auto& ch : channels_) ch.hpf[section].setCoeffs(c);
-}
+    const int xfade = (int) (kSlopeXfadeSeconds * sampleRate_);
+    const int ramp = xfade > 1 ? xfade : 1;
 
-void CuanticEngine::setLpfCoeffs(int section, const BiquadCoeffs& c) noexcept
-{
-    for (auto& ch : channels_) ch.lpf[section].setCoeffs(c);
-}
-
-void CuanticEngine::updateCoefficients() noexcept
-{
-    const CuanticParams& p = params_;
-    const bool first = ! haveCache_;
-
-    // --- HPF cascade ---
-    if (first || p.hpfSlope != cached_.hpfSlope || p.hpfFreqHz != cached_.hpfFreqHz)
+    // HPF
     {
-        hpfSections_ = slopeToSections(p.hpfSlope);
-        for (int k = 0; k < hpfSections_; ++k)
-            setHpfCoeffs(k, coeff::highPass(p.hpfFreqHz, butterworthQ(k, hpfSections_), sampleRate_));
+        const int want = slopeToSections(params_.hpfSlope);
+        const int heading = hpfState_.xfadeCountdown > 0 ? hpfState_.incSections : hpfState_.curSections;
+        if (want != heading)
+        {
+            // If mid-transition, finalize the current crossfade first.
+            if (hpfState_.xfadeCountdown > 0)
+            {
+                hpfState_.curBank     = 1 - hpfState_.curBank;
+                hpfState_.curSections = hpfState_.incSections;
+                hpfState_.xfadeCountdown = 0;
+            }
+            const int incBank = 1 - hpfState_.curBank;
+            for (auto& ch : channels_) for (auto& b : ch.hpf[incBank]) b.reset();
+            hpfState_.incSections = want;
+            designHpfBank(incBank, want, smoothed_.hpfFreq);
+            hpfState_.xfadeTotal = ramp;
+            hpfState_.xfadeCountdown = ramp;
+        }
     }
-
-    // --- LPF cascade ---
-    if (first || p.lpfSlope != cached_.lpfSlope || p.lpfFreqHz != cached_.lpfFreqHz)
+    // LPF
     {
-        lpfSections_ = slopeToSections(p.lpfSlope);
-        for (int k = 0; k < lpfSections_; ++k)
-            setLpfCoeffs(k, coeff::lowPass(p.lpfFreqHz, butterworthQ(k, lpfSections_), sampleRate_));
+        const int want = slopeToSections(params_.lpfSlope);
+        const int heading = lpfState_.xfadeCountdown > 0 ? lpfState_.incSections : lpfState_.curSections;
+        if (want != heading)
+        {
+            if (lpfState_.xfadeCountdown > 0)
+            {
+                lpfState_.curBank     = 1 - lpfState_.curBank;
+                lpfState_.curSections = lpfState_.incSections;
+                lpfState_.xfadeCountdown = 0;
+            }
+            const int incBank = 1 - lpfState_.curBank;
+            for (auto& ch : channels_) for (auto& b : ch.lpf[incBank]) b.reset();
+            lpfState_.incSections = want;
+            designLpfBank(incBank, want, smoothed_.lpfFreq);
+            lpfState_.xfadeTotal = ramp;
+            lpfState_.xfadeCountdown = ramp;
+        }
     }
-
-    // --- Low shelf ---
-    if (first || p.lowShelfFreqHz != cached_.lowShelfFreqHz ||
-        p.lowShelfGainDb != cached_.lowShelfGainDb || p.lowShelfSlope != cached_.lowShelfSlope)
-    {
-        const BiquadCoeffs c = coeff::lowShelf(p.lowShelfFreqHz, p.lowShelfSlope,
-                                               p.lowShelfGainDb, sampleRate_);
-        for (auto& ch : channels_) ch.lowShelf.setCoeffs(c);
-    }
-
-    // --- Low-mid bell ---
-    if (first || p.lowMidFreqHz != cached_.lowMidFreqHz ||
-        p.lowMidGainDb != cached_.lowMidGainDb || p.lowMidQ != cached_.lowMidQ)
-    {
-        const BiquadCoeffs c = coeff::bell(p.lowMidFreqHz, p.lowMidQ, p.lowMidGainDb, sampleRate_);
-        for (auto& ch : channels_) ch.lowMid.setCoeffs(c);
-    }
-
-    // --- Mid bell ---
-    if (first || p.midFreqHz != cached_.midFreqHz ||
-        p.midGainDb != cached_.midGainDb || p.midQ != cached_.midQ)
-    {
-        const BiquadCoeffs c = coeff::bell(p.midFreqHz, p.midQ, p.midGainDb, sampleRate_);
-        for (auto& ch : channels_) ch.mid.setCoeffs(c);
-    }
-
-    // --- High-mid bell (static; dynamic modulation added in Phase 5) ---
-    if (first || p.highMidFreqHz != cached_.highMidFreqHz ||
-        p.highMidGainDb != cached_.highMidGainDb || p.highMidQ != cached_.highMidQ)
-    {
-        const BiquadCoeffs c = coeff::bell(p.highMidFreqHz, p.highMidQ, p.highMidGainDb, sampleRate_);
-        for (auto& ch : channels_) ch.highMid.setCoeffs(c);
-    }
-
-    // --- High shelf ---
-    if (first || p.highShelfFreqHz != cached_.highShelfFreqHz ||
-        p.highShelfGainDb != cached_.highShelfGainDb || p.highShelfSlope != cached_.highShelfSlope)
-    {
-        const BiquadCoeffs c = coeff::highShelf(p.highShelfFreqHz, p.highShelfSlope,
-                                                p.highShelfGainDb, sampleRate_);
-        for (auto& ch : channels_) ch.highShelf.setCoeffs(c);
-    }
-
-    cached_ = p;
-    haveCache_ = true;
+    (void) prev;
 }
 
 void CuanticEngine::setParameters(const CuanticParams& p) noexcept
 {
+    const CuanticParams prev = params_;
     params_ = p;
     inputTrimGain_.setTarget(dbToGain(p.inputTrimDb));
     outputTrimGain_.setTarget(dbToGain(p.outputTrimDb));
     bypassMix_.setTarget(p.globalBypass ? 0.0f : 1.0f);
-    updateCoefficients();
+
+    startSlopeTransitionsIfNeeded(prev);
+    smoothing_ = true;   // re-track smoothed EQ params over the next blocks
 }
 
 void CuanticEngine::process(float* const* channels, int numChannels, int numSamples) noexcept
@@ -145,33 +235,100 @@ void CuanticEngine::process(float* const* channels, int numChannels, int numSamp
         return;
 
     const int nch = numChannels < numChannels_ ? numChannels : numChannels_;
-    const int hpN = hpfSections_;
-    const int lpN = lpfSections_;
 
-    for (int n = 0; n < numSamples; ++n)
+    int start = 0;
+    while (start < numSamples)
     {
-        const float inG  = inputTrimGain_.getNext();
-        const float outG = outputTrimGain_.getNext();
-        const float mix  = bypassMix_.getNext(); // 1 active, 0 bypass
-
-        for (int ch = 0; ch < nch; ++ch)
+        // --- control-block boundary: update smoothed coefficients ---
+        if (smoothing_)
         {
-            ChannelStrip& s = channels_[ch];
-            const float dry = channels[ch][n];
-
-            float wet = dry * inG;
-            for (int k = 0; k < hpN; ++k) wet = s.hpf[k].processSample(wet);
-            wet = s.lowShelf.processSample(wet);
-            wet = s.lowMid.processSample(wet);
-            wet = s.mid.processSample(wet);
-            wet = s.highMid.processSample(wet);
-            wet = s.highShelf.processSample(wet);
-            for (int k = 0; k < lpN; ++k) wet = s.lpf[k].processSample(wet);
-            // (Console saturation inserted here in Phase 9)
-            wet *= outG;
-
-            channels[ch][n] = dry + (wet - dry) * mix;
+            const bool moving = advanceSmooth();
+            recomputeBandCoeffs();
+            if (! moving && hpfState_.xfadeCountdown <= 0 && lpfState_.xfadeCountdown <= 0)
+                smoothing_ = false;
         }
+
+        const int end = (start + kControlBlock < numSamples) ? start + kControlBlock : numSamples;
+
+        for (int n = start; n < end; ++n)
+        {
+            const float inG  = inputTrimGain_.getNext();
+            const float outG = outputTrimGain_.getNext();
+            const float mix  = bypassMix_.getNext();
+
+            // Crossfade fractions for this sample (shared across channels).
+            const float tHpf = hpfState_.xfadeCountdown > 0
+                ? 1.0f - (float) hpfState_.xfadeCountdown / (float) hpfState_.xfadeTotal : 1.0f;
+            const float tLpf = lpfState_.xfadeCountdown > 0
+                ? 1.0f - (float) lpfState_.xfadeCountdown / (float) lpfState_.xfadeTotal : 1.0f;
+            const bool hpfXf = hpfState_.xfadeCountdown > 0;
+            const bool lpfXf = lpfState_.xfadeCountdown > 0;
+
+            for (int ch = 0; ch < nch; ++ch)
+            {
+                ChannelStrip& s = channels_[ch];
+                const float dry = channels[ch][n];
+                float wet = dry * inG;
+
+                // HPF cascade (with optional bank crossfade).
+                {
+                    const int cb = hpfState_.curBank;
+                    float outCur = wet;
+                    for (int k = 0; k < hpfState_.curSections; ++k)
+                        outCur = s.hpf[cb][k].processSample(outCur);
+                    if (hpfXf)
+                    {
+                        float outInc = wet;
+                        for (int k = 0; k < hpfState_.incSections; ++k)
+                            outInc = s.hpf[1 - cb][k].processSample(outInc);
+                        wet = outCur + (outInc - outCur) * tHpf;
+                    }
+                    else
+                        wet = outCur;
+                }
+
+                wet = s.lowShelf.processSample(wet);
+                wet = s.lowMid.processSample(wet);
+                wet = s.mid.processSample(wet);
+                wet = s.highMid.processSample(wet);
+                wet = s.highShelf.processSample(wet);
+
+                // LPF cascade (with optional bank crossfade).
+                {
+                    const int cb = lpfState_.curBank;
+                    float outCur = wet;
+                    for (int k = 0; k < lpfState_.curSections; ++k)
+                        outCur = s.lpf[cb][k].processSample(outCur);
+                    if (lpfXf)
+                    {
+                        float outInc = wet;
+                        for (int k = 0; k < lpfState_.incSections; ++k)
+                            outInc = s.lpf[1 - cb][k].processSample(outInc);
+                        wet = outCur + (outInc - outCur) * tLpf;
+                    }
+                    else
+                        wet = outCur;
+                }
+
+                // (Console saturation inserted here in Phase 9)
+                wet *= outG;
+                channels[ch][n] = dry + (wet - dry) * mix;
+            }
+
+            // Advance crossfade countdowns once per sample (after both channels).
+            if (hpfXf && --hpfState_.xfadeCountdown <= 0)
+            {
+                hpfState_.curBank     = 1 - hpfState_.curBank;
+                hpfState_.curSections = hpfState_.incSections;
+            }
+            if (lpfXf && --lpfState_.xfadeCountdown <= 0)
+            {
+                lpfState_.curBank     = 1 - lpfState_.curBank;
+                lpfState_.curSections = lpfState_.incSections;
+            }
+        }
+
+        start = end;
     }
 }
 

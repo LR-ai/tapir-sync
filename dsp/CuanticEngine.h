@@ -8,8 +8,13 @@
 //   Input Trim -> HPF -> Low Shelf -> Low-Mid -> Mid -> High-Mid -> High Shelf
 //   -> LPF -> [Console] -> Output Trim, with a smooth level-safe Global Bypass.
 //
-// Coefficients (shared L/R, since both channels use the same EQ settings) are
-// recomputed only when the relevant parameters change.
+// Click-free automation (Phase 4):
+//   * Continuous parameters (band freq/gain/Q, shelf slope, HPF/LPF freq) are
+//     smoothed and coefficients are recomputed at control-block rate from the
+//     smoothed values — always a valid, stable filter (no coefficient-domain
+//     interpolation instability).
+//   * Discrete HPF/LPF slope (section-count) changes crossfade between an old
+//     and a new filter bank over a short time, so switching order never clicks.
 
 #pragma once
 
@@ -23,6 +28,9 @@ class CuanticEngine {
 public:
     static constexpr int kMaxChannels = 2;
 
+    // Samples between coefficient recomputes while smoothing (control rate).
+    static constexpr int kControlBlock = 16;
+
     void prepare(double sampleRate, int numChannels) noexcept;
     void reset() noexcept;
     void setParameters(const CuanticParams& p) noexcept;
@@ -31,56 +39,69 @@ public:
     double getSampleRate() const noexcept { return sampleRate_; }
 
 private:
-    static float dbToGain(float db) noexcept;
-
-    // Butterworth section Q for section `k` of an `n`-section cascade.
+    static float  dbToGain(float db) noexcept;
     static double butterworthQ(int k, int nSections) noexcept;
 
-    void updateCoefficients() noexcept;
+    // Smoothed (per-control-block) continuous parameter values.
+    struct SmoothParams {
+        float hpfFreq = 0, lpfFreq = 0;
+        float lowShelfFreq = 0, lowShelfGain = 0, lowShelfSlope = 0;
+        float lowMidFreq = 0, lowMidGain = 0, lowMidQ = 0;
+        float midFreq = 0, midGain = 0, midQ = 0;
+        float highMidFreq = 0, highMidGain = 0, highMidQ = 0;
+        float highShelfFreq = 0, highShelfGain = 0, highShelfSlope = 0;
+    };
+
+    void snapSmoothToTarget() noexcept;          // jump smoothed = target
+    bool advanceSmooth() noexcept;               // one control-block step; true if still moving
+    void recomputeBandCoeffs() noexcept;         // from smoothed_ onto both channels
+    void startSlopeTransitionsIfNeeded(const CuanticParams& prev) noexcept;
 
     double sampleRate_ = 44100.0;
     int    numChannels_ = 0;
     bool   prepared_ = false;
 
-    CuanticParams params_{};
+    CuanticParams params_{};   // latest targets
+    SmoothParams  smoothed_{}; // current smoothed continuous values
+    bool   smoothing_ = false;
+    float  smoothAlpha_ = 1.0f; // per-control-block one-pole coefficient
 
     SmoothedValue inputTrimGain_;
     SmoothedValue outputTrimGain_;
     SmoothedValue bypassMix_;   // 1 = active (wet), 0 = bypassed (dry)
 
-    // --- Per-channel filter state (all bands, independent L/R state) ---
+    // --- Per-channel filter state ---
+    // HPF/LPF use two banks (A/B) to crossfade discrete slope changes.
     struct ChannelStrip {
-        Biquad hpf[kMaxFilterSections];
-        Biquad lowShelf;
-        Biquad lowMid;
-        Biquad mid;
-        Biquad highMid;
-        Biquad highShelf;
-        Biquad lpf[kMaxFilterSections];
+        Biquad hpf[2][kMaxFilterSections];
+        Biquad lpf[2][kMaxFilterSections];
+        Biquad lowShelf, lowMid, mid, highMid, highShelf;
 
-        void reset() noexcept
+        void resetAll() noexcept
         {
-            for (auto& b : hpf) b.reset();
+            for (auto& bank : hpf) for (auto& b : bank) b.reset();
+            for (auto& bank : lpf) for (auto& b : bank) b.reset();
             lowShelf.reset(); lowMid.reset(); mid.reset();
             highMid.reset(); highShelf.reset();
-            for (auto& b : lpf) b.reset();
         }
     };
-
     ChannelStrip channels_[kMaxChannels];
 
-    // Active cascade depth (0 == band disabled/pass-through).
-    int hpfSections_ = 0;
-    int lpfSections_ = 0;
+    // HPF/LPF bank management. `Cur` is the primary bank; during a transition
+    // `Inc` (the other bank) fades in over xfadeCountdown samples.
+    struct CascadeState {
+        int  curBank   = 0;
+        int  curSections = 0;   // sections in the primary bank
+        int  incSections = 0;   // sections in the incoming bank
+        int  xfadeCountdown = 0;
+        int  xfadeTotal = 0;
+    };
+    CascadeState hpfState_;
+    CascadeState lpfState_;
 
-    // Snapshot of the params last used to compute coefficients, for change
-    // detection (avoids recomputing every block).
-    CuanticParams cached_{};
-    bool haveCache_ = false;
-
-    // Apply a coefficient to the given band across all channels.
-    void setHpfCoeffs(int section, const BiquadCoeffs& c) noexcept;
-    void setLpfCoeffs(int section, const BiquadCoeffs& c) noexcept;
+    // Set coefficients for a whole cascade bank across all channels.
+    void designHpfBank(int bank, int sections, float freq) noexcept;
+    void designLpfBank(int bank, int sections, float freq) noexcept;
 };
 
 } // namespace cuantic

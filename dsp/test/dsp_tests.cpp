@@ -149,8 +149,18 @@ void runPhase1(double fs)
 // Measure the steady-state gain (dB) an engine applies to a pure sine at
 // frequency f. Feeds a long sine, discards the transient, compares output RMS
 // to input RMS over the settled tail.
+// Process silence to let parameter smoothing / slope crossfades settle to
+// their targets before a steady-state measurement.
+void settle(CuanticEngine& eng, double fs)
+{
+    const int n = (int) (0.6 * fs);
+    Stereo z(n);   // zero-filled
+    run(eng, z);
+}
+
 double measureGainDb(CuanticEngine& eng, double f, double fs, int n = 32768)
 {
+    settle(eng, fs);
     Stereo s(n);
     for (int i = 0; i < n; ++i)
     {
@@ -320,6 +330,99 @@ void runPhase3(double fs)
     }
 }
 
+// ---------------------------------------------------------------------------
+// Phase 4 — smoothing & transitions under aggressive automation.
+// ---------------------------------------------------------------------------
+void runPhase4(double fs)
+{
+    std::printf("[Phase 4] fs=%.0f\n", fs);
+
+    // Max sample-to-sample jump on the output while sweeping every parameter
+    // fast, driven by a steady tone. A click shows up as a large discontinuity.
+    {
+        CuanticEngine eng; eng.prepare(fs, 2);
+        const int blocks = 400, blk = 64;
+        std::mt19937 rng(7);
+        std::uniform_real_distribution<float> u(0.0f, 1.0f);
+
+        float prevLast = 0.0f;
+        double maxJump = 0.0;
+        bool finite = true;
+        double phase = 0.0;
+        const double dph = 2.0 * kPi * 220.0 / fs;
+
+        for (int b = 0; b < blocks; ++b)
+        {
+            // Randomly slam parameters each block (incl. slope switches & bypass).
+            // Gains kept moderate so the tone stays bounded — this isolates
+            // click/zipper artefacts from legitimate large-gain output.
+            CuanticParams p;
+            p.inputTrimDb    = -6.0f + 12.0f * u(rng);
+            p.outputTrimDb   = -6.0f + 12.0f * u(rng);
+            p.lowShelfGainDb = -9.0f + 18.0f * u(rng);
+            p.lowMidFreqHz   = 80.0f + 1900.0f * u(rng);
+            p.lowMidGainDb   = -9.0f + 18.0f * u(rng);
+            p.lowMidQ        = 0.25f + 15.0f * u(rng);
+            p.midFreqHz      = 200.0f + 4800.0f * u(rng);
+            p.midGainDb      = -9.0f + 18.0f * u(rng);
+            p.highMidFreqHz  = 1000.0f + 11000.0f * u(rng);
+            p.highMidGainDb  = -9.0f + 18.0f * u(rng);
+            p.highShelfGainDb= -9.0f + 18.0f * u(rng);
+            p.hpfFreqHz      = 20.0f + 480.0f * u(rng);
+            p.lpfFreqHz      = 1000.0f + 21000.0f * u(rng);
+            p.hpfSlope       = (FilterSlope) (int) (u(rng) * 4.99f);
+            p.lpfSlope       = (FilterSlope) (int) (u(rng) * 4.99f);
+            p.globalBypass   = u(rng) > 0.7f;
+            eng.setParameters(p);
+
+            Stereo s(blk);
+            for (int i = 0; i < blk; ++i) { s.l[i] = 0.4f * (float) std::sin(phase); s.r[i] = s.l[i]; phase += dph; }
+            run(eng, s);
+
+            finite = finite && isFiniteBuf(s.l.data(), blk) && isFiniteBuf(s.r.data(), blk);
+            for (int i = 0; i < blk; ++i)
+            {
+                maxJump = std::fmax(maxJump, std::fabs((double) s.l[i] - prevLast));
+                prevLast = s.l[i];
+            }
+        }
+        check(finite, "P4 automation: output stays finite (no NaN/Inf)");
+        // With bounded gains a click-free engine keeps the per-sample step small;
+        // a zipper/click would produce a large discontinuity.
+        check(maxJump < 1.0, "P4 automation: no large output discontinuity");
+    }
+
+    // A fast slope switch converges to the *same* response as setting that
+    // slope directly (digital design match, independent of analog ideal).
+    {
+        CuanticParams tgt; tgt.lpfFreqHz = 2000.0f; tgt.lpfSlope = FilterSlope::Slope48;
+        CuanticEngine ref; ref.prepare(fs, 2); ref.setParameters(tgt);
+        const double refDb = measureGainDb(ref, 4000.0, fs);
+
+        CuanticEngine eng; eng.prepare(fs, 2);
+        CuanticParams first = tgt; first.lpfSlope = FilterSlope::Slope12;
+        eng.setParameters(first);
+        Stereo warm((int)(0.3 * fs)); run(eng, warm);
+        eng.setParameters(tgt);   // switch to 48 dB/oct
+        check(std::fabs(measureGainDb(eng, 4000.0, fs) - refDb) < 0.2,
+              "P4 slope switch converges to direct-set response");
+    }
+
+    // Denormal / decay safety: an impulse through a resonant band must decay to
+    // silence (states flushed, no denormals, no sustained energy).
+    {
+        CuanticEngine eng; eng.prepare(fs, 2);
+        CuanticParams p; p.midGainDb = 12.0f; p.midQ = 8.0f;
+        eng.setParameters(p);
+        const int n = (int) fs; // 1 s: ample for a Q=8 @1kHz ring to fully decay
+        Stereo s(n);
+        for (int i = 0; i < 64; ++i) { s.l[i] = 1.0f; s.r[i] = 1.0f; }
+        run(eng, s);
+        check(isFiniteBuf(s.l.data(), n), "P4 resonant path finite");
+        check(std::fabs((double) s.l[n - 1]) < 1e-9, "P4 tail decays to silence");
+    }
+}
+
 } // namespace
 
 int main()
@@ -331,6 +434,7 @@ int main()
         runPhase1(fs);
         runPhase2(fs);
         runPhase3(fs);
+        runPhase4(fs);
     }
 
     const int f = failureCount();

@@ -12,6 +12,13 @@ zero latency.
   Bypass; identity chain (transparent). `cuantic_dsp` lib + `cuantic_dsp_tests`
   wired into CMake/ctest; plugin target stubbed behind `CUANTIC_BUILD_PLUGIN`
   (OFF). All tests pass at 44.1/48/96/192 kHz.
+- Phase 2 complete: `dsp/Biquad.h` (RBJ bell/shelf/HPF/LPF design + TDF-II state
+  + anti-denormal flush); stereo Mid bell with per-channel state and coeff
+  caching. Tests: bell 0 dB transparent, +6 dB at center, reciprocity, no bleed.
+- Phase 3 complete: full static chain (HPF, Low Shelf, Low-Mid, Mid, High-Mid
+  static, High Shelf, LPF) with Butterworth-staggered HPF/LPF cascades
+  (12/24/36/48 dB/oct). Coeffs shared L/R, recomputed only on change. Tests:
+  flat = exact identity, per-band responses, cutoff = -3 dB, order matches slope.
 - Repo previously held only `tapir_sync` (a small C++17 shared-memory library),
   unrelated to this product. User confirmed "this is new; I don't care what's in
   this repo" — so Cuantic EQ is added as a new, self-contained project. The
