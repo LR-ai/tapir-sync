@@ -22,6 +22,8 @@
 #include "SmoothedValue.h"
 #include "Biquad.h"
 
+#include <atomic>
+
 namespace cuantic {
 
 class CuanticEngine {
@@ -37,6 +39,13 @@ public:
     void process(float* const* channels, int numChannels, int numSamples) noexcept;
 
     double getSampleRate() const noexcept { return sampleRate_; }
+
+    // Current dynamic-band gain reduction in dB (<= 0), for UI metering.
+    // Realtime-safe: written by the audio thread, read by the UI thread.
+    float getDynamicReductionDb() const noexcept
+    {
+        return uiReductionDb_.load(std::memory_order_relaxed);
+    }
 
 private:
     static float  dbToGain(float db) noexcept;
@@ -55,6 +64,9 @@ private:
     void snapSmoothToTarget() noexcept;          // jump smoothed = target
     bool advanceSmooth() noexcept;               // one control-block step; true if still moving
     void recomputeBandCoeffs() noexcept;         // from smoothed_ onto both channels
+    void designHighMid() noexcept;               // high-mid bell w/ dynamic reduction
+    void updateDynamicReduction() noexcept;      // envelope -> reduction (per control block)
+    void updateDetectorTimes() noexcept;         // attack/release coeffs from ms
     void startSlopeTransitionsIfNeeded(const CuanticParams& prev) noexcept;
 
     double sampleRate_ = 44100.0;
@@ -76,16 +88,24 @@ private:
         Biquad hpf[2][kMaxFilterSections];
         Biquad lpf[2][kMaxFilterSections];
         Biquad lowShelf, lowMid, mid, highMid, highShelf;
+        Biquad hmDetect;   // band-limited detector filter for the dynamic band
 
         void resetAll() noexcept
         {
             for (auto& bank : hpf) for (auto& b : bank) b.reset();
             for (auto& bank : lpf) for (auto& b : bank) b.reset();
             lowShelf.reset(); lowMid.reset(); mid.reset();
-            highMid.reset(); highShelf.reset();
+            highMid.reset(); highShelf.reset(); hmDetect.reset();
         }
     };
     ChannelStrip channels_[kMaxChannels];
+
+    // --- Dynamic band (High-Mid downward) ---
+    float detState_    = 0.0f;   // envelope state (|x| for Peak, x^2 for RMS)
+    float attackCoef_  = 0.0f;
+    float releaseCoef_ = 0.0f;
+    float dynReductionDb_ = 0.0f;             // current reduction applied to bell
+    std::atomic<float> uiReductionDb_ { 0.0f }; // published copy for the UI
 
     // HPF/LPF bank management. `Cur` is the primary bank; during a transition
     // `Inc` (the other bank) fades in over xfadeCountdown samples.

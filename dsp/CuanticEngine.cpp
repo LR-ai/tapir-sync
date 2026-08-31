@@ -109,13 +109,15 @@ void CuanticEngine::recomputeBandCoeffs() noexcept
         const BiquadCoeffs c = coeff::bell(s.midFreq, s.midQ, s.midGain, sampleRate_);
         for (auto& ch : channels_) ch.mid.setCoeffs(c);
     }
-    {
-        const BiquadCoeffs c = coeff::bell(s.highMidFreq, s.highMidQ, s.highMidGain, sampleRate_);
-        for (auto& ch : channels_) ch.highMid.setCoeffs(c);
-    }
+    designHighMid();   // includes the current dynamic reduction (0 if disabled)
     {
         const BiquadCoeffs c = coeff::highShelf(s.highShelfFreq, s.highShelfSlope, s.highShelfGain, sampleRate_);
         for (auto& ch : channels_) ch.highShelf.setCoeffs(c);
+    }
+    // Detector band-pass tracks the high-mid frequency / Q.
+    {
+        const BiquadCoeffs d = coeff::bandPass(s.highMidFreq, s.highMidQ, sampleRate_);
+        for (auto& ch : channels_) ch.hmDetect.setCoeffs(d);
     }
 
     // HPF/LPF cur (and incoming, during a transition) banks track smoothed freq.
@@ -126,6 +128,60 @@ void CuanticEngine::recomputeBandCoeffs() noexcept
     designLpfBank(lpfState_.curBank, lpfState_.curSections, s.lpfFreq);
     if (lpfState_.xfadeCountdown > 0)
         designLpfBank(1 - lpfState_.curBank, lpfState_.incSections, s.lpfFreq);
+}
+
+void CuanticEngine::updateDetectorTimes() noexcept
+{
+    const double atkSamp = params_.dynamicAttackMs  * 0.001 * sampleRate_;
+    const double relSamp = params_.dynamicReleaseMs * 0.001 * sampleRate_;
+    attackCoef_  = atkSamp > 0.0 ? (float) std::exp(-1.0 / atkSamp) : 0.0f;
+    releaseCoef_ = relSamp > 0.0 ? (float) std::exp(-1.0 / relSamp) : 0.0f;
+}
+
+void CuanticEngine::designHighMid() noexcept
+{
+    // Effective gain = static gain + dynamic reduction (<= 0). When dynamic is
+    // disabled, dynReductionDb_ is held at 0 so this is a plain static bell.
+    const float effGain = smoothed_.highMidGain + dynReductionDb_;
+    const BiquadCoeffs c = coeff::bell(smoothed_.highMidFreq, smoothed_.highMidQ, effGain, sampleRate_);
+    for (auto& ch : channels_) ch.highMid.setCoeffs(c);
+}
+
+void CuanticEngine::updateDynamicReduction() noexcept
+{
+    if (! params_.dynamicEnabled)
+    {
+        dynReductionDb_ = 0.0f;
+        uiReductionDb_.store(0.0f, std::memory_order_relaxed);
+        return;
+    }
+
+    // Envelope amplitude from the detector state.
+    const float ampl = (params_.dynamicDetectorMode == DetectorMode::RMS)
+                     ? std::sqrt(detState_ > 0.0f ? detState_ : 0.0f)
+                     : detState_;
+    const float levelDb = 20.0f * std::log10(ampl > 1.0e-9f ? ampl : 1.0e-9f);
+
+    const float thr  = params_.dynamicThresholdDb;
+    const float knee = params_.dynamicKneeDb;
+    const float over = levelDb - thr;
+
+    // Soft-knee limiter gain computer (infinite ratio above the knee), then
+    // clamp the reduction to the configured max range (range is <= 0).
+    float gc;
+    if (knee > 0.0f && over > -knee * 0.5f && over < knee * 0.5f)
+    {
+        const float x = over + knee * 0.5f;
+        gc = -(x * x) / (2.0f * knee);
+    }
+    else if (over > 0.0f)
+        gc = -over;
+    else
+        gc = 0.0f;
+
+    const float range = params_.dynamicRangeDb; // <= 0
+    dynReductionDb_ = gc < range ? range : gc;   // clamp to max reduction
+    uiReductionDb_.store(dynReductionDb_, std::memory_order_relaxed);
 }
 
 void CuanticEngine::prepare(double sampleRate, int numChannels) noexcept
@@ -145,6 +201,11 @@ void CuanticEngine::prepare(double sampleRate, int numChannels) noexcept
     // One-pole coefficient for a control-block-rate glide.
     const double tauBlocks = (kParamSmoothSeconds * sampleRate_) / (double) kControlBlock;
     smoothAlpha_ = tauBlocks > 0.0 ? (float) (1.0 - std::exp(-1.0 / tauBlocks)) : 1.0f;
+
+    detState_ = 0.0f;
+    dynReductionDb_ = 0.0f;
+    uiReductionDb_.store(0.0f, std::memory_order_relaxed);
+    updateDetectorTimes();
 
     for (auto& ch : channels_) ch.resetAll();
 
@@ -225,6 +286,11 @@ void CuanticEngine::setParameters(const CuanticParams& p) noexcept
     outputTrimGain_.setTarget(dbToGain(p.outputTrimDb));
     bypassMix_.setTarget(p.globalBypass ? 0.0f : 1.0f);
 
+    if (p.dynamicAttackMs != prev.dynamicAttackMs || p.dynamicReleaseMs != prev.dynamicReleaseMs)
+        updateDetectorTimes();
+    if (p.dynamicDetectorMode != prev.dynamicDetectorMode)
+        detState_ = 0.0f;   // envelope domain (|x| vs x^2) changed — restart clean
+
     startSlopeTransitionsIfNeeded(prev);
     smoothing_ = true;   // re-track smoothed EQ params over the next blocks
 }
@@ -236,15 +302,22 @@ void CuanticEngine::process(float* const* channels, int numChannels, int numSamp
 
     const int nch = numChannels < numChannels_ ? numChannels : numChannels_;
 
+    const bool dyn = params_.dynamicEnabled;
+
     int start = 0;
     while (start < numSamples)
     {
-        // --- control-block boundary: update smoothed coefficients ---
-        if (smoothing_)
+        // --- control-block boundary: update dynamic reduction + coefficients ---
+        updateDynamicReduction();       // envelope (from previous block) -> reduction
+        if (smoothing_ || dyn)
         {
-            const bool moving = advanceSmooth();
-            recomputeBandCoeffs();
-            if (! moving && hpfState_.xfadeCountdown <= 0 && lpfState_.xfadeCountdown <= 0)
+            const bool moving = smoothing_ ? advanceSmooth() : false;
+            if (smoothing_)
+                recomputeBandCoeffs();   // includes designHighMid() with reduction
+            else
+                designHighMid();         // dynamic-only: retrack effective gain
+            if (smoothing_ && ! moving && dynReductionDb_ == 0.0f
+                && hpfState_.xfadeCountdown <= 0 && lpfState_.xfadeCountdown <= 0)
                 smoothing_ = false;
         }
 
@@ -256,7 +329,6 @@ void CuanticEngine::process(float* const* channels, int numChannels, int numSamp
             const float outG = outputTrimGain_.getNext();
             const float mix  = bypassMix_.getNext();
 
-            // Crossfade fractions for this sample (shared across channels).
             const float tHpf = hpfState_.xfadeCountdown > 0
                 ? 1.0f - (float) hpfState_.xfadeCountdown / (float) hpfState_.xfadeTotal : 1.0f;
             const float tLpf = lpfState_.xfadeCountdown > 0
@@ -264,58 +336,75 @@ void CuanticEngine::process(float* const* channels, int numChannels, int numSamp
             const bool hpfXf = hpfState_.xfadeCountdown > 0;
             const bool lpfXf = lpfState_.xfadeCountdown > 0;
 
+            // --- Stage A: chain up to and including the Mid bell (pre-high-mid) ---
+            float preHM[kMaxChannels];
+            float detCombined = 0.0f;
+
             for (int ch = 0; ch < nch; ++ch)
             {
                 ChannelStrip& s = channels_[ch];
-                const float dry = channels[ch][n];
-                float wet = dry * inG;
+                float wet = channels[ch][n] * inG;
 
-                // HPF cascade (with optional bank crossfade).
+                const int cb = hpfState_.curBank;
+                float outCur = wet;
+                for (int k = 0; k < hpfState_.curSections; ++k)
+                    outCur = s.hpf[cb][k].processSample(outCur);
+                if (hpfXf)
                 {
-                    const int cb = hpfState_.curBank;
-                    float outCur = wet;
-                    for (int k = 0; k < hpfState_.curSections; ++k)
-                        outCur = s.hpf[cb][k].processSample(outCur);
-                    if (hpfXf)
-                    {
-                        float outInc = wet;
-                        for (int k = 0; k < hpfState_.incSections; ++k)
-                            outInc = s.hpf[1 - cb][k].processSample(outInc);
-                        wet = outCur + (outInc - outCur) * tHpf;
-                    }
-                    else
-                        wet = outCur;
+                    float outInc = wet;
+                    for (int k = 0; k < hpfState_.incSections; ++k)
+                        outInc = s.hpf[1 - cb][k].processSample(outInc);
+                    wet = outCur + (outInc - outCur) * tHpf;
                 }
+                else
+                    wet = outCur;
 
                 wet = s.lowShelf.processSample(wet);
                 wet = s.lowMid.processSample(wet);
                 wet = s.mid.processSample(wet);
-                wet = s.highMid.processSample(wet);
+                preHM[ch] = wet;
+
+                // Band-limited detector (always runs so it stays warm; only used
+                // when dynamic is enabled). Linked across channels (max).
+                const float bp = s.hmDetect.processSample(wet);
+                const float rect = (params_.dynamicDetectorMode == DetectorMode::RMS)
+                                 ? bp * bp : std::fabs(bp);
+                if (rect > detCombined) detCombined = rect;
+            }
+
+            // Update the shared detector envelope (attack when rising, else release).
+            {
+                const float c = detCombined > detState_ ? attackCoef_ : releaseCoef_;
+                detState_ = detCombined + c * (detState_ - detCombined);
+            }
+
+            // --- Stage B: high-mid bell -> high shelf -> LPF -> out -> bypass ---
+            for (int ch = 0; ch < nch; ++ch)
+            {
+                ChannelStrip& s = channels_[ch];
+                const float dry = channels[ch][n];
+                float wet = s.highMid.processSample(preHM[ch]);
                 wet = s.highShelf.processSample(wet);
 
-                // LPF cascade (with optional bank crossfade).
+                const int cb = lpfState_.curBank;
+                float outCur = wet;
+                for (int k = 0; k < lpfState_.curSections; ++k)
+                    outCur = s.lpf[cb][k].processSample(outCur);
+                if (lpfXf)
                 {
-                    const int cb = lpfState_.curBank;
-                    float outCur = wet;
-                    for (int k = 0; k < lpfState_.curSections; ++k)
-                        outCur = s.lpf[cb][k].processSample(outCur);
-                    if (lpfXf)
-                    {
-                        float outInc = wet;
-                        for (int k = 0; k < lpfState_.incSections; ++k)
-                            outInc = s.lpf[1 - cb][k].processSample(outInc);
-                        wet = outCur + (outInc - outCur) * tLpf;
-                    }
-                    else
-                        wet = outCur;
+                    float outInc = wet;
+                    for (int k = 0; k < lpfState_.incSections; ++k)
+                        outInc = s.lpf[1 - cb][k].processSample(outInc);
+                    wet = outCur + (outInc - outCur) * tLpf;
                 }
+                else
+                    wet = outCur;
 
                 // (Console saturation inserted here in Phase 9)
                 wet *= outG;
                 channels[ch][n] = dry + (wet - dry) * mix;
             }
 
-            // Advance crossfade countdowns once per sample (after both channels).
             if (hpfXf && --hpfState_.xfadeCountdown <= 0)
             {
                 hpfState_.curBank     = 1 - hpfState_.curBank;

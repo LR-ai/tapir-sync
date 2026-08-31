@@ -19,6 +19,12 @@ zero latency.
   static, High Shelf, LPF) with Butterworth-staggered HPF/LPF cascades
   (12/24/36/48 dB/oct). Coeffs shared L/R, recomputed only on change. Tests:
   flat = exact identity, per-band responses, cutoff = -3 dB, order matches slope.
+- Phase 4 complete: continuous params (band freq/gain/Q, shelf slope, HPF/LPF
+  freq) smoothed via control-block (16-sample) coeff recompute from smoothed
+  values (always stable — no coeff-domain interpolation); discrete HPF/LPF slope
+  changes crossfade between old/new banks over 20 ms. Tests: aggressive random
+  automation stays finite with no large discontinuity; slope switch converges to
+  the direct-set response; resonant impulse decays to silence (no denormals).
 - Repo previously held only `tapir_sync` (a small C++17 shared-memory library),
   unrelated to this product. User confirmed "this is new; I don't care what's in
   this repo" — so Cuantic EQ is added as a new, self-contained project. The

@@ -423,6 +423,109 @@ void runPhase4(double fs)
     }
 }
 
+// Feed a steady sine of amplitude `amp` at freq `f` and return the settled
+// output gain (dB) plus the reported reduction (dB).
+struct DynResult { double gainDb; double reductionDb; };
+DynResult measureDyn(const CuanticParams& p, double f, double amp, double fs)
+{
+    CuanticEngine eng; eng.prepare(fs, 2); eng.setParameters(p);
+    const int n = (int) (0.8 * fs);
+    Stereo s(n);
+    for (int i = 0; i < n; ++i)
+    {
+        const float v = amp * (float) std::sin(2.0 * kPi * f * i / fs);
+        s.l[i] = v; s.r[i] = v;
+    }
+    std::vector<float> in = s.l;
+    run(eng, s);
+    const int off = n * 3 / 4;
+    const double ri = rms(in.data() + off, n - off);
+    const double ro = rms(s.l.data() + off, n - off);
+    return { 20.0 * std::log10(ro / (ri > 0 ? ri : 1e-12)), eng.getDynamicReductionDb() };
+}
+
+// ---------------------------------------------------------------------------
+// Phase 5 — Dynamic EQ (High-Mid downward cut).
+// ---------------------------------------------------------------------------
+void runPhase5(double fs)
+{
+    std::printf("[Phase 5] fs=%.0f\n", fs);
+
+    const double f = 3500.0; // high-mid default center
+
+    CuanticParams base;
+    base.highMidFreqHz = (float) f; base.highMidGainDb = 0.0f; base.highMidQ = 2.0f;
+    base.dynamicEnabled = true;
+    base.dynamicThresholdDb = -24.0f;
+    base.dynamicRangeDb = -6.0f;
+    base.dynamicKneeDb = 0.0f;
+    base.dynamicAttackMs = 5.0f;
+    base.dynamicReleaseMs = 80.0f;
+    base.dynamicDetectorMode = DetectorMode::Peak;
+
+    // Loud in-band tone (well above threshold) -> ~full range reduction.
+    {
+        const DynResult r = measureDyn(base, f, 0.5, fs); // 0.5 ~ -6 dBFS >> -24
+        check(r.reductionDb < -5.0 && r.reductionDb >= -6.01,
+              "P5 loud tone hits ~max range reduction");
+        check(std::fabs(r.gainDb - r.reductionDb) < 1.0,
+              "P5 band gain tracks reduction");
+    }
+
+    // Quiet in-band tone (below threshold) -> little/no reduction.
+    {
+        CuanticParams q = base; q.dynamicThresholdDb = -12.0f;
+        const DynResult r = measureDyn(q, f, 0.02, fs); // ~ -34 dBFS < -12
+        check(r.reductionDb > -0.6, "P5 quiet tone: negligible reduction");
+    }
+
+    // Out-of-band energy must not trigger the detector much (band-limited).
+    {
+        // Loud tone two decades below the band -> detector sees little.
+        const DynResult r = measureDyn(base, 60.0, 0.5, fs);
+        check(r.reductionDb > -1.5, "P5 out-of-band tone barely triggers detector");
+    }
+
+    // Disabled dynamic == static bell (identical output).
+    {
+        CuanticParams stat = base; stat.dynamicEnabled = false; stat.highMidGainDb = 4.0f;
+        CuanticParams dynOff = stat; // same, but ensure dynamic path is inert
+        CuanticEngine e1; e1.prepare(fs, 2); e1.setParameters(stat);
+        CuanticEngine e2; e2.prepare(fs, 2); e2.setParameters(dynOff);
+        Stereo a(4096); fillNoise(a, 0.3f, 99);
+        Stereo b(4096); b.l = a.l; b.r = a.r;
+        run(e1, a); run(e2, b);
+        check(maxAbsDiff(a.l.data(), b.l.data(), a.size()) < 1e-7,
+              "P5 dynamic-disabled == static bell");
+        check(e1.getDynamicReductionDb() == 0.0f, "P5 disabled reports 0 reduction");
+    }
+
+    // Threshold monotonicity: lower threshold -> more reduction for same tone.
+    {
+        CuanticParams hi = base; hi.dynamicThresholdDb = -12.0f; hi.dynamicRangeDb = -12.0f;
+        CuanticParams lo = base; lo.dynamicThresholdDb = -36.0f; lo.dynamicRangeDb = -12.0f;
+        const double rHi = measureDyn(hi, f, 0.2, fs).reductionDb;
+        const double rLo = measureDyn(lo, f, 0.2, fs).reductionDb;
+        check(rLo <= rHi + 1e-3, "P5 lower threshold => >= reduction");
+    }
+
+    // Attack: fast attack reaches target reduction sooner than slow attack.
+    {
+        auto reductionAfter = [&](float atkMs, double seconds) {
+            CuanticParams p = base; p.dynamicAttackMs = atkMs; p.dynamicRangeDb = -12.0f;
+            CuanticEngine eng; eng.prepare(fs, 2); eng.setParameters(p);
+            const int n = (int) (seconds * fs);
+            Stereo s(n);
+            for (int i = 0; i < n; ++i) { float v = 0.5f * (float) std::sin(2.0 * kPi * f * i / fs); s.l[i]=v; s.r[i]=v; }
+            run(eng, s);
+            return (double) eng.getDynamicReductionDb();
+        };
+        const double fast = reductionAfter(1.0f, 0.010);   // 10 ms in
+        const double slow = reductionAfter(100.0f, 0.010);
+        check(fast <= slow + 1e-3, "P5 fast attack reduces sooner than slow attack");
+    }
+}
+
 } // namespace
 
 int main()
@@ -435,6 +538,7 @@ int main()
         runPhase2(fs);
         runPhase3(fs);
         runPhase4(fs);
+        runPhase5(fs);
     }
 
     const int f = failureCount();

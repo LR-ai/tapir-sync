@@ -125,6 +125,29 @@ inline BiquadCoeffs highShelf(double freqHz, double slopeS, double gainDb, doubl
              (float) (a1 / a0), (float) (a2 / a0) };
 }
 
+// Band-pass (constant 0 dB peak gain). Used for the dynamic-band detector so it
+// reacts to energy in the band, not the full-band level.
+inline BiquadCoeffs bandPass(double freqHz, double q, double sampleRate)
+{
+    freqHz = clampFreq(freqHz, sampleRate);
+    if (q < 1.0e-4) q = 1.0e-4;
+
+    const double w0    = 2.0 * M_PI * freqHz / sampleRate;
+    const double cw    = std::cos(w0);
+    const double sw    = std::sin(w0);
+    const double alpha = sw / (2.0 * q);
+
+    const double b0 =  alpha;
+    const double b1 =  0.0;
+    const double b2 = -alpha;
+    const double a0 =  1.0 + alpha;
+    const double a1 = -2.0 * cw;
+    const double a2 =  1.0 - alpha;
+
+    return { (float) (b0 / a0), (float) (b1 / a0), (float) (b2 / a0),
+             (float) (a1 / a0), (float) (a2 / a0) };
+}
+
 // 2nd-order high-pass (12 dB/oct section, Q).
 inline BiquadCoeffs highPass(double freqHz, double q, double sampleRate)
 {
