@@ -162,6 +162,9 @@ CuanticAudioProcessorEditor::CuanticAudioProcessorEditor(CuanticAudioProcessor& 
     addAndMakeVisible(outMeter_);
     addAndMakeVisible(grMeter_);
 
+    addAndMakeVisible(analyzerButton_);
+    analyzerButton_.onClick = [this] { curve_.setAnalyzerEnabled(analyzerButton_.getToggleState()); };
+
     inputTrim_  = &addKnob(pid::inputTrim,  "In Trim");
     hpfFreq_    = &addKnob(pid::hpfFreq,    "HPF");
     hpfSlope_   = &addChoice(pid::hpfSlope, "HPF Slope", { "Off","12","24","36","48" });
@@ -275,8 +278,9 @@ void CuanticAudioProcessorEditor::resized()
         lpfSlope_->box.setBounds(slopeCell.removeFromTop(24));
 
         auto togCol = row3.removeFromRight(100).reduced(4);
-        console_->button.setBounds(togCol.removeFromTop(24));
-        bypass_->button.setBounds(togCol.removeFromTop(24));
+        console_->button.setBounds(togCol.removeFromTop(22));
+        bypass_->button.setBounds(togCol.removeFromTop(22));
+        analyzerButton_.setBounds(togCol.removeFromTop(22));
 
         layoutKnobRow({ inputTrim_, amount_, consoleDrive_, outputTrim_ }, row3);
     }

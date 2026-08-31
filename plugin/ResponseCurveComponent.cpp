@@ -22,7 +22,61 @@ ResponseCurveComponent::ResponseCurveComponent(CuanticAudioProcessor& p)
 }
 
 ResponseCurveComponent::~ResponseCurveComponent() { stopTimer(); }
-void ResponseCurveComponent::timerCallback() { repaint(); }
+
+void ResponseCurveComponent::timerCallback()
+{
+    if (analyzerEnabled_)
+        updateAnalyzer();
+    repaint();
+}
+
+void ResponseCurveComponent::updateAnalyzer()
+{
+    auto& tap = processor_.getSpectrumTap();
+    if (! tap.readInto(fftBuffer_.data()))
+        return;
+
+    window_.multiplyWithWindowingTable(fftBuffer_.data(), (size_t) SpectrumTap::kSize);
+    fft_.performFrequencyOnlyForwardTransform(fftBuffer_.data());
+
+    const double fs = processor_.getActiveSampleRate() > 0 ? processor_.getActiveSampleRate() : 48000.0;
+    const int numBins = SpectrumTap::kSize / 2;
+    const float minDb = -100.0f, maxDb = 0.0f;
+
+    for (int i = 0; i < kScopeSize; ++i)
+    {
+        // Log-frequency mapping across the display width.
+        const float xnorm = (float) i / (float) (kScopeSize - 1);
+        const float hz = kMinFreq * std::pow(kMaxFreq / kMinFreq, xnorm);
+        int bin = (int) std::round(hz * (double) SpectrumTap::kSize / fs);
+        bin = jlimit(1, numBins - 1, bin);
+
+        const float mag = fftBuffer_[(size_t) bin] / (float) SpectrumTap::kSize;
+        const float db  = Decibels::gainToDecibels(mag, minDb);
+        const float target = jlimit(0.0f, 1.0f, (db - minDb) / (maxDb - minDb));
+        // Ballistics: quick rise, slower fall.
+        scope_[(size_t) i] = target > scope_[(size_t) i]
+            ? target : scope_[(size_t) i] + (target - scope_[(size_t) i]) * 0.4f;
+    }
+}
+
+void ResponseCurveComponent::drawAnalyzer(Graphics& g, Rectangle<float> a)
+{
+    Path p;
+    p.startNewSubPath(a.getX(), a.getBottom());
+    for (int i = 0; i < kScopeSize; ++i)
+    {
+        const float x = a.getX() + (float) i / (float) (kScopeSize - 1) * a.getWidth();
+        const float y = a.getBottom() - scope_[(size_t) i] * a.getHeight();
+        p.lineTo(x, y);
+    }
+    p.lineTo(a.getRight(), a.getBottom());
+    p.closeSubPath();
+    g.setColour(Colour(0x223f8ed0));
+    g.fillPath(p);
+    g.setColour(Colour(0x553f8ed0));
+    g.strokePath(p, PathStrokeType(1.0f));
+}
 
 float ResponseCurveComponent::readParam(const char* id) const
 {
@@ -107,6 +161,9 @@ void ResponseCurveComponent::paint(Graphics& g)
 {
     auto area = plotArea();
     drawGrid(g, area);
+
+    if (analyzerEnabled_)
+        drawAnalyzer(g, area);
 
     const auto params = processor_.snapshotParams();
     const double fs = processor_.getActiveSampleRate() > 0 ? processor_.getActiveSampleRate() : 48000.0;

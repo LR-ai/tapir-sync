@@ -7,6 +7,7 @@
 
 #include "CuanticEngine.h"
 #include "CuanticParameters.h"
+#include "SpectrumTap.h"
 
 class CuanticAudioProcessor : public juce::AudioProcessor {
 public:
@@ -50,8 +51,11 @@ public:
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
 
+    SpectrumTap& getSpectrumTap() noexcept { return spectrum_; }
+
 private:
     cuantic::CuanticEngine engine_;
+    SpectrumTap spectrum_;
 
     std::atomic<float> inputPeak_  { 0.0f };
     std::atomic<float> outputPeak_ { 0.0f };

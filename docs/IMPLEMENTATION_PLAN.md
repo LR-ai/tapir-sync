@@ -41,6 +41,11 @@ zero latency.
   NOTE: the plugin target is NOT buildable in this headless Linux CI (no JUCE download +
   no GUI dev libs); it builds on macOS/Windows/Linux with the deps in `plugin/CMakeLists.txt`.
   DSP core + response-curve tests pass here.
+- Phase 7 complete (code): interactive nodes on the response display — bell/shelf
+  nodes drag X=freq / Y=gain, wheel = Q (bells) or shelf slope, double-click resets
+  gain; HPF/LPF nodes drag cutoff, wheel changes slope. Nodes drive the APVTS
+  parameters (setValueNotifyingHost), so UI, curve and DSP stay in lock-step.
+  Built on user platforms (JUCE).
 - Repo previously held only `tapir_sync` (a small C++17 shared-memory library),
   unrelated to this product. User confirmed "this is new; I don't care what's in
   this repo" — so Cuantic EQ is added as a new, self-contained project. The

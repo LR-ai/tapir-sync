@@ -201,6 +201,21 @@ void CuanticAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
     for (int ch = 0; ch < numCh; ++ch)
         outPk = juce::jmax(outPk, buffer.getMagnitude(ch, 0, numSamples));
     outputPeak_.store(outPk, std::memory_order_relaxed);
+
+    // Feed the post-EQ spectrum tap with a mono downmix (cheap; no FFT here).
+    if (numCh >= 2)
+    {
+        const float* l = buffer.getReadPointer(0);
+        const float* r = buffer.getReadPointer(1);
+        for (int i = 0; i < numSamples; ++i)
+            spectrum_.pushSample(0.5f * (l[i] + r[i]));
+    }
+    else if (numCh == 1)
+    {
+        const float* m = buffer.getReadPointer(0);
+        for (int i = 0; i < numSamples; ++i)
+            spectrum_.pushSample(m[i]);
+    }
 }
 
 juce::AudioProcessorEditor* CuanticAudioProcessor::createEditor()

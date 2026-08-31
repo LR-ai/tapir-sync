@@ -100,5 +100,7 @@ private:
     LevelMeter inMeter_, outMeter_;
     ReductionMeter grMeter_;
 
+    juce::ToggleButton analyzerButton_ { "Analyzer" };
+
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(CuanticAudioProcessorEditor)
 };

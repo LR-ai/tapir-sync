@@ -9,7 +9,11 @@
 #pragma once
 
 #include <juce_gui_basics/juce_gui_basics.h>
+#include <juce_dsp/juce_dsp.h>
+#include <array>
 #include <vector>
+
+#include "SpectrumTap.h"
 
 class CuanticAudioProcessor;
 
@@ -32,8 +36,13 @@ public:
     static constexpr float kMaxFreq = 20000.0f;
     static constexpr float kMaxDb   = 18.0f;
 
+    void setAnalyzerEnabled(bool on) { analyzerEnabled_ = on; repaint(); }
+    bool isAnalyzerEnabled() const { return analyzerEnabled_; }
+
 private:
     void timerCallback() override;
+    void updateAnalyzer();
+    void drawAnalyzer(juce::Graphics&, juce::Rectangle<float> area);
 
     float freqToX(float hz, juce::Rectangle<float> area) const;
     float dbToY(float db, juce::Rectangle<float> area) const;
@@ -62,6 +71,15 @@ private:
 
     int draggingNode_ = -1;
     int hoverNode_ = -1;
+
+    // --- Analyzer (FFT runs here, on the UI thread) ---
+    bool analyzerEnabled_ = false;
+    juce::dsp::FFT fft_ { SpectrumTap::kOrder };
+    juce::dsp::WindowingFunction<float> window_
+        { (size_t) SpectrumTap::kSize, juce::dsp::WindowingFunction<float>::hann };
+    std::array<float, (size_t) SpectrumTap::kSize * 2> fftBuffer_ {};
+    static constexpr int kScopeSize = 256;
+    std::array<float, kScopeSize> scope_ {};   // normalized 0..1 (1 = top)
 
     CuanticAudioProcessor& processor_;
 };
