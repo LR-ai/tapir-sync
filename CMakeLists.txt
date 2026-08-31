@@ -42,3 +42,33 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
 
     add_test(NAME tapir_sync_selftest COMMAND tapir_sync_selftest)
 endif()
+
+# ---------------------------------------------------------------------------
+# Cuantic EQ — JUCE-free DSP core (portable, unit-tested here) + its tests.
+# The core has no external dependencies; it is the audio engine that the JUCE
+# plugin wrapper (built separately on macOS) drives.
+# ---------------------------------------------------------------------------
+add_library(cuantic_dsp STATIC
+    dsp/CuanticEngine.cpp)
+
+target_include_directories(cuantic_dsp PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/dsp>)
+
+target_compile_features(cuantic_dsp PUBLIC cxx_std_17)
+set_target_properties(cuantic_dsp PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    add_executable(cuantic_dsp_tests dsp/test/dsp_tests.cpp)
+    target_link_libraries(cuantic_dsp_tests PRIVATE cuantic_dsp)
+    add_test(NAME cuantic_dsp_tests COMMAND cuantic_dsp_tests)
+endif()
+
+# ---------------------------------------------------------------------------
+# Cuantic EQ — JUCE plugin wrapper (AU/VST3). OFF by default: it requires JUCE
+# and platform GUI libraries not present in this headless CI, and is built by
+# the user on macOS. Enable with -DCUANTIC_BUILD_PLUGIN=ON.
+# ---------------------------------------------------------------------------
+option(CUANTIC_BUILD_PLUGIN "Build the JUCE plugin wrapper (requires JUCE)" OFF)
+if(CUANTIC_BUILD_PLUGIN)
+    add_subdirectory(plugin)
+endif()
