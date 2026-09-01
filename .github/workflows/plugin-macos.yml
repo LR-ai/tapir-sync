@@ -1,0 +1,91 @@
+name: Build macOS plugin
+
+# Builds the Cuantic EQ plugin on a macOS runner (universal: Apple Silicon +
+# Intel) and publishes a downloadable GitHub Release with the AU / VST3 /
+# Standalone zipped up, plus the same as a run artifact. Runs on every push to
+# this branch, or on demand via "Run workflow".
+
+on:
+  push:
+    branches: [ claude/cuantic-eq-plugin-rcy2wi ]
+  workflow_dispatch:
+
+permissions:
+  contents: write   # needed to create the Release + tag
+
+jobs:
+  build-macos:
+    name: macOS plugin (universal)
+    runs-on: macos-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: >
+          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          -DCUANTIC_BUILD_PLUGIN=ON
+          -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+
+      - name: Build (AU + VST3 + Standalone)
+        run: >
+          cmake --build build --config Release --parallel
+          --target CuanticEQ_AU CuanticEQ_VST3 CuanticEQ_Standalone
+
+      - name: Ad-hoc codesign (so Logic/auval accept the AU on Apple Silicon)
+        run: |
+          A="build/plugin/CuanticEQ_artefacts/Release"
+          codesign --force -s - --timestamp=none "$A/AU/Cuantic EQ.component"
+          codesign --force -s - --timestamp=none "$A/VST3/Cuantic EQ.vst3"
+          codesign --force -s - --timestamp=none "$A/Standalone/Cuantic EQ.app"
+          echo "--- verify AU ---"
+          codesign -dv --verbose=2 "$A/AU/Cuantic EQ.component" 2>&1 | sed -n '1,6p' || true
+          echo "--- auval ---"
+          # Register the freshly built component so auval can find it, then validate.
+          mkdir -p "$HOME/Library/Audio/Plug-Ins/Components"
+          cp -R "$A/AU/Cuantic EQ.component" "$HOME/Library/Audio/Plug-Ins/Components/"
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          auval -v aufx Cqeq Lrai || echo "auval returned non-zero (logged for inspection)"
+
+      - name: Build .pkg installer
+        run: |
+          set -e
+          A="build/plugin/CuanticEQ_artefacts/Release"
+          # Payload laid out at the real install paths.
+          mkdir -p "payload/Library/Audio/Plug-Ins/Components" "payload/Library/Audio/Plug-Ins/VST3"
+          cp -R "$A/AU/Cuantic EQ.component" "payload/Library/Audio/Plug-Ins/Components/"
+          cp -R "$A/VST3/Cuantic EQ.vst3"    "payload/Library/Audio/Plug-Ins/VST3/"
+          # postinstall: ad-hoc sign, clear quarantine, refresh the AU registry so
+          # Logic sees the plug-in immediately.
+          mkdir -p scripts
+          cat > scripts/postinstall <<'SH'
+          #!/bin/bash
+          codesign --force -s - "/Library/Audio/Plug-Ins/Components/Cuantic EQ.component" 2>/dev/null || true
+          codesign --force -s - "/Library/Audio/Plug-Ins/VST3/Cuantic EQ.vst3" 2>/dev/null || true
+          xattr -dr com.apple.quarantine "/Library/Audio/Plug-Ins/Components/Cuantic EQ.component" 2>/dev/null || true
+          xattr -dr com.apple.quarantine "/Library/Audio/Plug-Ins/VST3/Cuantic EQ.vst3" 2>/dev/null || true
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          exit 0
+          SH
+          chmod +x scripts/postinstall
+          pkgbuild --root payload --scripts scripts \
+            --identifier com.lraudio.cuanticeq --version 1.0.0 \
+            --install-location / "CuanticEQ-macOS.pkg"
+          ls -la CuanticEQ-macOS.pkg
+
+      - name: Upload run artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CuanticEQ-macOS-pkg
+          path: CuanticEQ-macOS.pkg
+          if-no-files-found: error
+
+      - name: Publish downloadable Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete cuantic-eq-macos --yes --cleanup-tag || true
+          gh release create cuantic-eq-macos "CuanticEQ-macOS.pkg" \
+            --title "Cuantic EQ — macOS installer" \
+            --notes $'Double-click installer (AU + VST3, universal Intel + Apple Silicon).\n\nInstalls to /Library/Audio/Plug-Ins and ad-hoc signs + registers the AU so Logic sees it. The installer itself is unsigned, so the first time: right-click the .pkg → Open → Open. Built from '"${{ github.sha }}"'.' \
+            --prerelease
