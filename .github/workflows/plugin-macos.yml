@@ -32,6 +32,21 @@ jobs:
           cmake --build build --config Release --parallel
           --target CuanticEQ_AU CuanticEQ_VST3 CuanticEQ_Standalone
 
+      - name: Ad-hoc codesign (so Logic/auval accept the AU on Apple Silicon)
+        run: |
+          A="build/plugin/CuanticEQ_artefacts/Release"
+          codesign --force -s - --timestamp=none "$A/AU/Cuantic EQ.component"
+          codesign --force -s - --timestamp=none "$A/VST3/Cuantic EQ.vst3"
+          codesign --force -s - --timestamp=none "$A/Standalone/Cuantic EQ.app"
+          echo "--- verify AU ---"
+          codesign -dv --verbose=2 "$A/AU/Cuantic EQ.component" 2>&1 | sed -n '1,6p' || true
+          echo "--- auval ---"
+          # Register the freshly built component so auval can find it, then validate.
+          mkdir -p "$HOME/Library/Audio/Plug-Ins/Components"
+          cp -R "$A/AU/Cuantic EQ.component" "$HOME/Library/Audio/Plug-Ins/Components/"
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          auval -v aufx Cqeq Lrai || echo "auval returned non-zero (logged for inspection)"
+
       - name: Collect + build .dmg
         run: |
           mkdir -p dmgroot
