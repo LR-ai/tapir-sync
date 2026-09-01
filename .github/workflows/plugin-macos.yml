@@ -1,13 +1,17 @@
 name: Build macOS plugin
 
-# Builds the Cuantic EQ plugin on a macOS runner and uploads the AU / VST3 /
-# Standalone as a downloadable artifact (universal: Apple Silicon + Intel).
-# Run automatically on this branch, or on demand via "Run workflow".
+# Builds the Cuantic EQ plugin on a macOS runner (universal: Apple Silicon +
+# Intel) and publishes a downloadable GitHub Release with the AU / VST3 /
+# Standalone zipped up, plus the same as a run artifact. Runs on every push to
+# this branch, or on demand via "Run workflow".
 
 on:
   push:
     branches: [ claude/cuantic-eq-plugin-rcy2wi ]
   workflow_dispatch:
+
+permissions:
+  contents: write   # needed to create the Release + tag
 
 jobs:
   build-macos:
@@ -28,17 +32,42 @@ jobs:
           cmake --build build --config Release --parallel
           --target CuanticEQ_AU CuanticEQ_VST3 CuanticEQ_Standalone
 
-      - name: Collect artifacts
+      - name: Collect + package
         run: |
           mkdir -p dist
           cp -R "build/plugin/CuanticEQ_artefacts/Release/AU/Cuantic EQ.component" dist/ 2>/dev/null || true
           cp -R "build/plugin/CuanticEQ_artefacts/Release/VST3/Cuantic EQ.vst3"     dist/ 2>/dev/null || true
           cp -R "build/plugin/CuanticEQ_artefacts/Release/Standalone/Cuantic EQ.app" dist/ 2>/dev/null || true
-          ls -la dist
+          cat > dist/INSTALL.txt <<'EOF'
+          Cuantic EQ — macOS (unsigned, universal Intel + Apple Silicon)
 
-      - name: Upload plugin artifact
+          Install:
+            AU    -> ~/Library/Audio/Plug-Ins/Components/Cuantic EQ.component
+            VST3  -> ~/Library/Audio/Plug-Ins/VST3/Cuantic EQ.vst3
+            App   -> anywhere (double-click)
+
+          Because the build is unsigned, clear the quarantine flag after copying:
+            xattr -dr com.apple.quarantine "~/Library/Audio/Plug-Ins/Components/Cuantic EQ.component"
+            xattr -dr com.apple.quarantine "~/Library/Audio/Plug-Ins/VST3/Cuantic EQ.vst3"
+          Then restart your DAW and rescan plug-ins.
+          EOF
+          ls -la dist
+          ditto -c -k --sequesterRsrc --keepParent dist CuanticEQ-macOS.zip
+          ls -la CuanticEQ-macOS.zip
+
+      - name: Upload run artifact
         uses: actions/upload-artifact@v4
         with:
           name: CuanticEQ-macOS
-          path: dist
+          path: CuanticEQ-macOS.zip
           if-no-files-found: error
+
+      - name: Publish downloadable Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete cuantic-eq-macos --yes --cleanup-tag || true
+          gh release create cuantic-eq-macos CuanticEQ-macOS.zip \
+            --title "Cuantic EQ — macOS build" \
+            --notes "Automated macOS build (AU + VST3 + Standalone, universal Intel + Apple Silicon). Unsigned — see INSTALL.txt inside the zip. Built from ${{ github.sha }}." \
+            --prerelease
