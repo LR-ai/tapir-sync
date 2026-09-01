@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.15)
 
-project(tapir_sync VERSION 1.0.0 LANGUAGES CXX)
+# C is enabled alongside C++ because JUCE's modules include C sources (only
+# needed when CUANTIC_BUILD_PLUGIN=ON; harmless otherwise).
+project(tapir_sync VERSION 1.0.0 LANGUAGES C CXX)
 
 # ---------------------------------------------------------------------------
 # The library target. Small STATIC lib (platform-specific shared-memory code
