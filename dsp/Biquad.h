@@ -13,6 +13,9 @@
 
 namespace cuantic {
 
+// Portable pi (MSVC does not define M_PI without _USE_MATH_DEFINES).
+constexpr double kPi = 3.14159265358979323846;
+
 // Normalised biquad coefficients (a0 folded to 1).
 struct BiquadCoeffs {
     float b0 = 1.0f, b1 = 0.0f, b2 = 0.0f;
@@ -25,7 +28,7 @@ struct BiquadCoeffs {
 // Magnitude response |H(e^jw)| of a normalised biquad at frequency f (Hz).
 inline double biquadMagnitude(const BiquadCoeffs& c, double freqHz, double sampleRate)
 {
-    const double w = 2.0 * M_PI * freqHz / sampleRate;
+    const double w = 2.0 * kPi * freqHz / sampleRate;
     const double cw = std::cos(w), sw = std::sin(w);
     // Evaluate H(z) at z = e^{jw} via real/imag parts of numerator/denominator.
     const double numRe = c.b0 + c.b1 * cw + c.b2 * std::cos(2.0 * w);
@@ -58,7 +61,7 @@ inline BiquadCoeffs bell(double freqHz, double q, double gainDb, double sampleRa
     if (q < 1.0e-4) q = 1.0e-4;
 
     const double A     = std::pow(10.0, gainDb / 40.0);
-    const double w0    = 2.0 * M_PI * freqHz / sampleRate;
+    const double w0    = 2.0 * kPi * freqHz / sampleRate;
     const double cw    = std::cos(w0);
     const double sw    = std::sin(w0);
     const double alpha = sw / (2.0 * q);
@@ -82,7 +85,7 @@ inline BiquadCoeffs lowShelf(double freqHz, double slopeS, double gainDb, double
     if (slopeS > 1.0)    slopeS = 1.0;
 
     const double A  = std::pow(10.0, gainDb / 40.0);
-    const double w0 = 2.0 * M_PI * freqHz / sampleRate;
+    const double w0 = 2.0 * kPi * freqHz / sampleRate;
     const double cw = std::cos(w0);
     const double sw = std::sin(w0);
     // alpha = (sin/2) * sqrt( (A + 1/A)(1/S - 1) + 2 )
@@ -108,7 +111,7 @@ inline BiquadCoeffs highShelf(double freqHz, double slopeS, double gainDb, doubl
     if (slopeS > 1.0)    slopeS = 1.0;
 
     const double A  = std::pow(10.0, gainDb / 40.0);
-    const double w0 = 2.0 * M_PI * freqHz / sampleRate;
+    const double w0 = 2.0 * kPi * freqHz / sampleRate;
     const double cw = std::cos(w0);
     const double sw = std::sin(w0);
     const double alpha = (sw / 2.0) * std::sqrt((A + 1.0 / A) * (1.0 / slopeS - 1.0) + 2.0);
@@ -132,7 +135,7 @@ inline BiquadCoeffs bandPass(double freqHz, double q, double sampleRate)
     freqHz = clampFreq(freqHz, sampleRate);
     if (q < 1.0e-4) q = 1.0e-4;
 
-    const double w0    = 2.0 * M_PI * freqHz / sampleRate;
+    const double w0    = 2.0 * kPi * freqHz / sampleRate;
     const double cw    = std::cos(w0);
     const double sw    = std::sin(w0);
     const double alpha = sw / (2.0 * q);
@@ -154,7 +157,7 @@ inline BiquadCoeffs highPass(double freqHz, double q, double sampleRate)
     freqHz = clampFreq(freqHz, sampleRate);
     if (q < 1.0e-4) q = 1.0e-4;
 
-    const double w0    = 2.0 * M_PI * freqHz / sampleRate;
+    const double w0    = 2.0 * kPi * freqHz / sampleRate;
     const double cw    = std::cos(w0);
     const double sw    = std::sin(w0);
     const double alpha = sw / (2.0 * q);
@@ -176,7 +179,7 @@ inline BiquadCoeffs lowPass(double freqHz, double q, double sampleRate)
     freqHz = clampFreq(freqHz, sampleRate);
     if (q < 1.0e-4) q = 1.0e-4;
 
-    const double w0    = 2.0 * M_PI * freqHz / sampleRate;
+    const double w0    = 2.0 * kPi * freqHz / sampleRate;
     const double cw    = std::cos(w0);
     const double sw    = std::sin(w0);
     const double alpha = sw / (2.0 * q);

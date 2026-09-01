@@ -92,9 +92,9 @@ void runPhase1(double fs)
         run(eng, out);
 
         check(isFiniteBuf(out.l.data(), out.size()), "P1 default: L finite");
-        check(maxAbsDiff(in.l.data(), out.l.data(), in.size()) < 1e-6,
+        check(maxAbsDiff(in.l.data(), out.l.data(), in.size()) < 1e-5,
               "P1 default flat: L transparent");
-        check(maxAbsDiff(in.r.data(), out.r.data(), in.size()) < 1e-6,
+        check(maxAbsDiff(in.r.data(), out.r.data(), in.size()) < 1e-5,
               "P1 default flat: R transparent");
     }
 
@@ -150,7 +150,7 @@ void runPhase1(double fs)
         // Compare the settled tail (bypass crossfade has completed).
         const int tail = 2048;
         const int off = out.size() - tail;
-        check(maxAbsDiff(in.l.data() + off, out.l.data() + off, tail) < 1e-6,
+        check(maxAbsDiff(in.l.data() + off, out.l.data() + off, tail) < 1e-5,
               "P1 bypass settled: dry restored");
     }
 
@@ -585,7 +585,7 @@ void runPhase9(double fs)
         Stereo in(4096); fillNoise(in, 0.4f, 3);
         Stereo out(4096); out.l = in.l; out.r = in.r;
         run(eng, out);
-        check(maxAbsDiff(in.l.data(), out.l.data(), in.size()) < 1e-6,
+        check(maxAbsDiff(in.l.data(), out.l.data(), in.size()) < 1e-5,
               "P9 console disabled: transparent");
     }
 

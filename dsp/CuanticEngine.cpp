@@ -18,7 +18,7 @@ float CuanticEngine::dbToGain(float db) noexcept
 double CuanticEngine::butterworthQ(int k, int nSections) noexcept
 {
     const int M = 2 * nSections;
-    const double theta = M_PI * (2.0 * k + 1.0) / (2.0 * M);
+    const double theta = kPi * (2.0 * k + 1.0) / (2.0 * M);
     const double c = std::cos(theta);
     return 1.0 / (2.0 * (c > 1e-9 ? c : 1e-9));
 }

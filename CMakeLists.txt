@@ -59,6 +59,16 @@ target_include_directories(cuantic_dsp PUBLIC
 target_compile_features(cuantic_dsp PUBLIC cxx_std_17)
 set_target_properties(cuantic_dsp PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
+# Disable floating-point contraction (FMA). The flat/near-flat biquad relies on
+# exact pole/zero cancellation; FMA breaks that symmetry and, with poles near the
+# unit circle (low freq / high sample rate), the residual integrates into audible-
+# floor drift and non-deterministic, per-arch results (e.g. Apple Silicon).
+# Turning contraction off keeps the DSP bit-reproducible across compilers/arches.
+# PUBLIC so consumers (tests, plugin) inherit it. MSVC does not contract under its
+# default /fp:precise, so no flag is needed there.
+target_compile_options(cuantic_dsp PUBLIC
+    $<$<OR:$<CXX_COMPILER_ID:GNU>,$<CXX_COMPILER_ID:Clang>,$<CXX_COMPILER_ID:AppleClang>>:-ffp-contract=off>)
+
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_executable(cuantic_dsp_tests dsp/test/dsp_tests.cpp)
     target_link_libraries(cuantic_dsp_tests PRIVATE cuantic_dsp)

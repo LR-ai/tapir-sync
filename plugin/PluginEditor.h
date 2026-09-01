@@ -47,9 +47,7 @@ public:
     void paint(juce::Graphics&) override;
     void resized() override;
 
-private:
-    void timerCallback() override;
-
+public:
     using SliderAtt = juce::AudioProcessorValueTreeState::SliderAttachment;
     using ComboAtt  = juce::AudioProcessorValueTreeState::ComboBoxAttachment;
     using ButtonAtt = juce::AudioProcessorValueTreeState::ButtonAttachment;
@@ -59,20 +57,22 @@ private:
         juce::Label  label;
         std::unique_ptr<SliderAtt> att;
     };
-    Knob& addKnob(const char* paramId, const juce::String& name);
-
     struct Choice {
         juce::ComboBox box;
         juce::Label    label;
         std::unique_ptr<ComboAtt> att;
     };
-    Choice& addChoice(const char* paramId, const juce::String& name,
-                      const juce::StringArray& items);
-
     struct Toggle {
         juce::ToggleButton button;
         std::unique_ptr<ButtonAtt> att;
     };
+
+private:
+    void timerCallback() override;
+
+    Knob&   addKnob(const char* paramId, const juce::String& name);
+    Choice& addChoice(const char* paramId, const juce::String& name,
+                      const juce::StringArray& items);
     Toggle& addToggle(const char* paramId, const juce::String& name);
 
     CuanticAudioProcessor& processor_;
