@@ -47,38 +47,37 @@ jobs:
           killall -9 AudioComponentRegistrar 2>/dev/null || true
           auval -v aufx Cqeq Lrai || echo "auval returned non-zero (logged for inspection)"
 
-      - name: Collect + build .dmg
+      - name: Build .pkg installer
         run: |
-          mkdir -p dmgroot
-          cp -R "build/plugin/CuanticEQ_artefacts/Release/AU/Cuantic EQ.component" dmgroot/ 2>/dev/null || true
-          cp -R "build/plugin/CuanticEQ_artefacts/Release/VST3/Cuantic EQ.vst3"     dmgroot/ 2>/dev/null || true
-          cp -R "build/plugin/CuanticEQ_artefacts/Release/Standalone/Cuantic EQ.app" dmgroot/ 2>/dev/null || true
-          cat > "dmgroot/INSTALL.txt" <<'EOF'
-          Cuantic EQ — macOS (unsigned, universal Intel + Apple Silicon)
-
-          Copy the plug-ins to:
-            AU    -> ~/Library/Audio/Plug-Ins/Components/Cuantic EQ.component
-            VST3  -> ~/Library/Audio/Plug-Ins/VST3/Cuantic EQ.vst3
-            App   -> anywhere (double-click "Cuantic EQ.app")
-
-          The build is UNSIGNED, so after copying clear the quarantine flag:
-            xattr -dr com.apple.quarantine "$HOME/Library/Audio/Plug-Ins/Components/Cuantic EQ.component"
-            xattr -dr com.apple.quarantine "$HOME/Library/Audio/Plug-Ins/VST3/Cuantic EQ.vst3"
-          Then restart your DAW and rescan plug-ins.
-          EOF
-          # Handy shortcuts to the install folders (drag onto them).
-          ln -s "/Library/Audio/Plug-Ins/Components" "dmgroot/Components (system)" 2>/dev/null || true
-          ln -s "/Library/Audio/Plug-Ins/VST3" "dmgroot/VST3 (system)" 2>/dev/null || true
-          ls -la dmgroot
-          hdiutil create -volname "Cuantic EQ" -srcfolder dmgroot \
-            -ov -format UDZO "CuanticEQ-macOS.dmg"
-          ls -la CuanticEQ-macOS.dmg
+          set -e
+          A="build/plugin/CuanticEQ_artefacts/Release"
+          # Payload laid out at the real install paths.
+          mkdir -p "payload/Library/Audio/Plug-Ins/Components" "payload/Library/Audio/Plug-Ins/VST3"
+          cp -R "$A/AU/Cuantic EQ.component" "payload/Library/Audio/Plug-Ins/Components/"
+          cp -R "$A/VST3/Cuantic EQ.vst3"    "payload/Library/Audio/Plug-Ins/VST3/"
+          # postinstall: ad-hoc sign, clear quarantine, refresh the AU registry so
+          # Logic sees the plug-in immediately.
+          mkdir -p scripts
+          cat > scripts/postinstall <<'SH'
+          #!/bin/bash
+          codesign --force -s - "/Library/Audio/Plug-Ins/Components/Cuantic EQ.component" 2>/dev/null || true
+          codesign --force -s - "/Library/Audio/Plug-Ins/VST3/Cuantic EQ.vst3" 2>/dev/null || true
+          xattr -dr com.apple.quarantine "/Library/Audio/Plug-Ins/Components/Cuantic EQ.component" 2>/dev/null || true
+          xattr -dr com.apple.quarantine "/Library/Audio/Plug-Ins/VST3/Cuantic EQ.vst3" 2>/dev/null || true
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          exit 0
+          SH
+          chmod +x scripts/postinstall
+          pkgbuild --root payload --scripts scripts \
+            --identifier com.lraudio.cuanticeq --version 1.0.0 \
+            --install-location / "CuanticEQ-macOS.pkg"
+          ls -la CuanticEQ-macOS.pkg
 
       - name: Upload run artifact
         uses: actions/upload-artifact@v4
         with:
-          name: CuanticEQ-macOS-dmg
-          path: CuanticEQ-macOS.dmg
+          name: CuanticEQ-macOS-pkg
+          path: CuanticEQ-macOS.pkg
           if-no-files-found: error
 
       - name: Publish downloadable Release
@@ -86,7 +85,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete cuantic-eq-macos --yes --cleanup-tag || true
-          gh release create cuantic-eq-macos "CuanticEQ-macOS.dmg" \
-            --title "Cuantic EQ — macOS build" \
-            --notes "Automated macOS build (AU + VST3 + Standalone, universal Intel + Apple Silicon). Unsigned — see INSTALL.txt inside the .dmg. Built from ${{ github.sha }}." \
+          gh release create cuantic-eq-macos "CuanticEQ-macOS.pkg" \
+            --title "Cuantic EQ — macOS installer" \
+            --notes $'Double-click installer (AU + VST3, universal Intel + Apple Silicon).\n\nInstalls to /Library/Audio/Plug-Ins and ad-hoc signs + registers the AU so Logic sees it. The installer itself is unsigned, so the first time: right-click the .pkg → Open → Open. Built from '"${{ github.sha }}"'.' \
             --prerelease
